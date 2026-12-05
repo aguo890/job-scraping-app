@@ -220,7 +220,16 @@ def test_unknown_date_is_keep_not_freshness_boost(filt) -> None:
 
 
 def test_live_config_known_live_vs_generic_age() -> None:
-    assert job_filter.max_days_old == 14
+    # Assert against the COMMITTED default (.yaml.example), not the operator's
+    # personal filtering.yaml (which may legitimately override max_days_old).
+    import yaml as _yaml
+    from pathlib import Path as _Path
+
+    example = _Path(__file__).resolve().parents[1] / "config" / "filtering.yaml.example"
+    expected = int(
+        (_yaml.safe_load(example.read_text()) or {}).get("filtering", {}).get("max_days_old", 14)
+    )
+    assert job_filter.max_days_old >= expected  # personal config may widen, never narrow below committed default
     stale = _job(
         title="Software Engineer Intern",
         date_posted=STILL_OPEN_LEADS[0][1],
