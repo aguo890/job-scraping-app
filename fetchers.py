@@ -682,8 +682,11 @@ class WorkdayFetcher:
         )
         if result.ok is not True:
             return None, None, result.status_code
-        payload = result.payload or {}
-        postings = payload.get("jobPostings") or []
+        payload = result.payload if isinstance(result.payload, dict) else {}
+        postings = payload.get("jobPostings")
+        if postings is None or not isinstance(postings, list):
+            # Shape change (key missing/renamed): never an OK-empty harvest.
+            return None, None, result.status_code
         return postings, payload.get("total"), result.status_code
 
     async def _detail(
@@ -730,6 +733,15 @@ class WorkdayFetcher:
             if total is not None and len(all_postings) >= int(total):
                 break
             offset += self.PAGE_SIZE
+        else:
+            # MAX_LISTINGS exhausted with rows still unlisted: cap, don't close.
+            outcome = OUTCOME_PARTIAL
+        if (
+            outcome == OUTCOME_OK
+            and total is not None
+            and len(all_postings) < int(total)
+        ):
+            outcome = OUTCOME_PARTIAL
         listed_ids = tuple(
             f"{prefix}{_workday_slug(p.get('externalPath'))}"
             for p in all_postings
@@ -960,8 +972,9 @@ class SmartRecruitersFetcher:
                 break
             if total is None:
                 total = payload.get("totalFound")
-            content = payload.get("content") or []
-            if not isinstance(content, list):
+            content = payload.get("content")
+            if content is None or not isinstance(content, list):
+                # Shape change (key missing/renamed): never an OK-empty harvest.
                 outcome = OUTCOME_PARTIAL
                 break
             if not content:
@@ -1002,6 +1015,10 @@ class SmartRecruitersFetcher:
 
         gated: list = []
         for job in items:
+            if job.get("id") in (None, ""):
+                # Id-less rows cannot reconcile: skip the listing, keep the
+                # harvest partial via _raw_listed_ids below.
+                continue
             title = str(job.get("name") or "").strip()
             location = _smartrecruiters_location(job)
             job_id = f"{prefix}{job.get('id')}"
@@ -1147,12 +1164,16 @@ class OracleFetcher:
         if result.ok is not True:
             return None, None, result.status_code
         payload = result.payload if isinstance(result.payload, dict) else {}
-        items = payload.get("items") or []
-        if not items or not isinstance(items[0], dict):
-            return [], None, result.status_code
+        items = payload.get("items")
+        if not isinstance(items, list) or not items or not isinstance(items[0], dict):
+            # Shape change (wrapper missing): never an OK-empty harvest.
+            return None, None, result.status_code
         first = items[0]
+        requisition_list = first.get("requisitionList")
+        if requisition_list is None or not isinstance(requisition_list, list):
+            return None, None, result.status_code
         return (
-            first.get("requisitionList") or [],
+            requisition_list,
             first.get("TotalJobsCount"),
             result.status_code,
         )
@@ -1213,6 +1234,13 @@ class OracleFetcher:
             )
             logger.warning(f"No Oracle payload for {company_name}")
             return []
+        if (
+            outcome == OUTCOME_OK
+            and total is not None
+            and len(all_postings) < int(total)
+        ):
+            # Early empty page below the advertised total: cap, don't close.
+            outcome = OUTCOME_PARTIAL
 
         gated: list = []
         for posting in all_postings:
@@ -1570,6 +1598,10 @@ class MicrosoftFetcher:
 
         gated: list = []
         for position in positions:
+            if position.get("id") in (None, ""):
+                # Id-less rows cannot reconcile: skip the listing, keep the
+                # harvest partial via _raw_listed_ids below.
+                continue
             position["_job_id"] = f"{self.PREFIX}{position.get('id')}"
             title = str(position.get("name") or "").strip()
             location = "; ".join(

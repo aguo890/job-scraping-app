@@ -61,6 +61,13 @@ TRUTHFUL_DATE_SOURCES = frozenset({
     'startDate',
     # Amazon.jobs search.json (2026-12-05)
     'posted_date',
+    # SmartRecruiters postings API (2026-12-05)
+    'releasedDate',
+    # Oracle Recruiting Cloud CX (2026-12-05 detail + list)
+    'ExternalPostedStartDate',
+    'PostedDate',
+    # Microsoft Eightfold PCSX search/detail (2026-12-05)
+    'postedTs',
 })
 PROTECTED_STATUSES = frozenset({
     'Applied',

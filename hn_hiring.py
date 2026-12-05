@@ -330,6 +330,10 @@ def _build_listing(
         return None, "skipped_not_comment"
     if comment.get("deleted") or comment.get("dead"):
         return None, "skipped_deleted"
+    if comment.get("by") == HN_STORY_AUTHOR:
+        # Thread-administration comments from the Who-is-hiring account are
+        # never job postings (reminders, edits, moderation notes).
+        return None, "skipped_moderator"
     text = comment.get("text")
     if not text:
         return None, "skipped_no_text"
@@ -539,7 +543,11 @@ def collect_hn_jobs(
         "rows_filtered": 0,
         "rows_kept": 0,
     }
-    for thread in threads:
+    for index, thread in enumerate(threads):
+        if index:
+            # Pace story-item fetches across threads like the per-comment
+            # pauses inside fetch_thread_comments.
+            sleep(ITEM_FETCH_PAUSE)
         comments = fetch_thread_comments(
             thread, session=session, sleep=sleep, max_comments=max_comments
         )
