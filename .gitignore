@@ -55,3 +55,6 @@ report/
 # Ignore personal config files but allow templates
 config/*.yaml
 !config/*.yaml.example
+
+# Personal config backups (local only)
+config/*.bak*
