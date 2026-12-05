@@ -953,8 +953,8 @@ def test_phenom_maps_list_and_detail(_keep_filter):
         "https://careers.abb/us/en/job/ABB1GLOBALJR00052049EXTERNALENUS"
     )
     assert job["date_posted"] == "2026-11-11T00:00:00+00:00"
-    # processor.py whitelist is frozen this round: nearest existing truthful name.
-    assert job["date_posted_source"] == "posted_date"
+    # 'postedDate' joined TRUTHFUL_DATE_SOURCES (2026-12-05 handoff completed).
+    assert job["date_posted_source"] == "postedDate"
     assert "Own the controls stack." in job["description"]
     assert "<p>" not in job["description"]
     assert job["source"] == "phenom"
