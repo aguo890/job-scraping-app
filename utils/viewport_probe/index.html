@@ -1,0 +1,25 @@
+<!doctype html>
+<!-- Streamlit component (no build step): reports the top window's innerHeight to Python.
+     Speaks the Streamlit component postMessage protocol directly. Sends only on first render
+     and when the value changes (debounced resize), so it never causes rerun loops. -->
+<html><body><script>
+  const send = (type, data) => window.parent.postMessage(Object.assign({ isStreamlitMessage: true, type }, data), "*");
+  let lastSent = null;
+  function currentHeight() {
+    try { return window.top.innerHeight; } catch (e) { try { return window.parent.innerHeight; } catch (_) { return null; } }
+  }
+  function report(force) {
+    const h = currentHeight();
+    if (h == null) return;
+    if (force || h !== lastSent) { lastSent = h; send("streamlit:setComponentValue", { value: h, dataType: "json" }); }
+  }
+  window.addEventListener("message", (e) => {
+    if (e.data && e.data.type === "streamlit:render" && lastSent === null) report(true);
+  });
+  let t;
+  try {
+    window.top.addEventListener("resize", () => { clearTimeout(t); t = setTimeout(() => report(false), 250); });
+  } catch (e) { /* cross-origin embed: no live resize, first-render value still works */ }
+  send("streamlit:setFrameHeight", { height: 0 });
+  send("streamlit:componentReady", { apiVersion: 1 });
+</script></body></html>

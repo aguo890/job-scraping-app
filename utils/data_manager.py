@@ -24,6 +24,22 @@ JOB_DATA_FILE = DATA_DIR / "jobs_agg.json"
 TRACKING_FILE = DATA_DIR / "tracking.json"
 HISTORY_FILE = DATA_DIR / "scrape_history.json"
 LOCK_FILE = DATA_DIR / "scraper.lock"
+_POSTED_BLANK = frozenset({"", "none", "nat", "nan"})
+
+
+def posted_raw(job: dict | None) -> str | None:
+    """Prefer canonical UTC ISO; fall back to legacy date_posted. Unknown stays None."""
+    if not isinstance(job, dict):
+        return None
+    for key in ("date_posted_iso", "date_posted"):
+        value = job.get(key)
+        if value is None:
+            continue
+        text = str(value).strip()
+        if text.lower() not in _POSTED_BLANK:
+            return text
+    return None
+
 
 class JobDataService:
     LOCK_TIMEOUT = 900  # 15 minutes in seconds
@@ -447,7 +463,7 @@ class JobDataService:
             status = meta.get("status", "New")
             if status in ("Applied", "Interviewing", "Offer", "Rejected"):
                 job = job_lookup.get(job_id, {})
-                date = job.get("date_posted", "")
+                date = posted_raw(job)
                 if date:
                     timeline_data.append({"date": date, "status": status})
 

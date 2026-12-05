@@ -9,6 +9,7 @@ import yaml
 import asyncio
 import time
 import json
+import inspect
 from datetime import datetime
 from pathlib import Path
 import random
@@ -16,6 +17,7 @@ import random
 from fetchers import JobFetcherManager
 from processor import JobProcessor
 from reporter import JobReporter
+from utils.harvest import reconcile_source_active, summarize_harvest
 
 
 # Base directory for absolute path resolution
@@ -82,7 +84,7 @@ def load_config(config_file: str):
         raise
 
 
-async def async_main(companies_filter: str = None):
+async def async_main(companies_filter: str = None, hn_lane: bool = False):
     """Core async execution logic"""
     logger = logging.getLogger()
     
@@ -115,33 +117,39 @@ async def async_main(companies_filter: str = None):
         # Fetch jobs
         logger.info("Fetching jobs from all sources...")
         raw_jobs = await fetcher_manager.fetch_all_jobs(companies)
+        harvest_results = _manager_harvest_results(fetcher_manager)
+        _log_harvest(logger, harvest_results)
         logger.info(f"Qualified {len(raw_jobs)} job postings (passed Hard Filters)")
-        
-        # 3. LOAD EXISTING STATE (SRE: Source of Truth)
-        # Check root data first, then submodule data as fallback
-        root_data_path = Path(__file__).resolve().parent.parent / 'data' / 'jobs_agg.json'
-        submodule_data_path = BASE_DIR / 'data' / 'jobs_agg.json'
-        
-        data_path = root_data_path if root_data_path.exists() else submodule_data_path
-        
-        existing_data = []
-        if data_path.exists():
-            try:
-                with open(data_path, 'r', encoding='utf-8') as f:
-                    content = json.load(f)
-                    existing_data = content.get('jobs', [])
-                logger.info(f"📂 Loaded {len(existing_data)} existing jobs from {data_path.name} for state-merge.")
-            except Exception as e:
-                logger.error(f"Failed to load existing state for merge: {e}")
+
+        # Opt-in HN "Who is hiring?" lane (env HN_LANE=1 or --hn-lane). Default OFF.
+        hn_counts = None
+        if hn_lane:
+            from hn_hiring import collect_hn_jobs
+
+            logger.info("HN lane enabled: reading the latest 'Who is hiring?' threads...")
+            hn_result = await asyncio.to_thread(collect_hn_jobs)
+            hn_counts = hn_result.get("counts", {})
+            logger.info(
+                "HN lane: %s threads, %s comments, %s rows parsed, %s kept "
+                "(hard filters); rows merge through the normal processor.",
+                hn_counts.get("threads_found", 0),
+                hn_counts.get("comments_found", 0),
+                hn_counts.get("rows_parsed", 0),
+                hn_counts.get("rows_kept", 0),
+            )
+            raw_jobs.extend(hn_result.get("jobs", []))
+
+        existing_data = load_existing_jobs()
 
         if not raw_jobs and not existing_data:
             logger.warning("No jobs found and no existing state. Exiting.")
             return {"ingested_count": 0, "processed_count": 0}
-        
+
         # Process jobs
         logger.info("Processing jobs (normalize, deduplicate, rank)...")
-        # [AI AGENT]: Pass existing_data to enable O(n) sync/retention logic
-        processed_jobs = processor.process_jobs(raw_jobs, existing_jobs=existing_data)
+        processed_jobs = process_with_harvest(
+            processor, raw_jobs, existing_data, harvest_results
+        )
         logger.info(f"Processed to {len(processed_jobs)} unique jobs")
         
         # 4. ATOMIC SAVE & REPORTING
@@ -156,11 +164,16 @@ async def async_main(companies_filter: str = None):
         else:
             logger.error("❌ No jobs were successfully processed. Aborting save.")
 
-        # Return both counts for transparency
-        return {
+        counts = {
             "ingested_count": len(raw_jobs),
-            "processed_count": len(processed_jobs)
+            "processed_count": len(processed_jobs),
         }
+        counts.update(summarize_harvest(harvest_results))
+        if hn_counts is not None:
+            counts["hn_threads"] = hn_counts.get("threads_found", 0)
+            counts["hn_comments"] = hn_counts.get("comments_found", 0)
+            counts["hn_rows"] = hn_counts.get("rows_kept", 0)
+        return counts
     
     except Exception as e:
         logger.error(f"Error in async_main: {e}", exc_info=True)
@@ -169,13 +182,92 @@ async def async_main(companies_filter: str = None):
 
 LOCK_FILE = BASE_DIR / "data" / "scraper.lock"
 
-def execute_scraping_run(companies_filter: str = None):
+
+def load_existing_jobs() -> list:
+    """Load jobs_agg from canonical submodule data/; root legacy only if absent."""
+    canonical_path = BASE_DIR / "data" / "jobs_agg.json"
+    legacy_root_path = BASE_DIR.parent / "data" / "jobs_agg.json"
+    if canonical_path.exists():
+        data_path = canonical_path
+    elif legacy_root_path.exists():
+        data_path = legacy_root_path
+    else:
+        return []
+    try:
+        with open(data_path, "r", encoding="utf-8") as handle:
+            content = json.load(handle)
+        if not isinstance(content, dict):
+            raise ValueError(f"jobs_agg envelope is not an object: {data_path}")
+        jobs = content.get("jobs")
+        if not isinstance(jobs, list):
+            raise ValueError(f"jobs_agg 'jobs' is not a list: {data_path}")
+        logging.getLogger().info(
+            f"📂 Loaded {len(jobs)} existing jobs from {data_path} for state-merge."
+        )
+        return jobs
+    except Exception as exc:
+        logging.getLogger().error(f"Failed to load existing state for merge: {exc}")
+        raise
+
+
+def _manager_harvest_results(manager) -> list | None:
+    if not hasattr(manager, "harvest_results"):
+        return None
+    results = manager.harvest_results
+    if results is None:
+        return None
+    return list(results)
+
+
+def _log_harvest(logger, harvest_results) -> None:
+    if harvest_results is None:
+        return
+    summary = summarize_harvest(harvest_results)
+    logger.info(
+        "Harvest: ok=%s empty=%s failed=%s partial=%s listed=%s kept=%s",
+        summary["harvest_ok"],
+        summary["harvest_empty"],
+        summary["harvest_failed"],
+        summary["harvest_partial"],
+        summary["listed_count"],
+        summary["kept_count"],
+    )
+
+
+def _accepts_harvest(processor) -> bool:
+    try:
+        params = inspect.signature(processor.process_jobs).parameters
+    except (TypeError, ValueError):
+        return False
+    if "harvest_results" in params:
+        return True
+    return any(p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values())
+
+
+def _call_processor(processor, raw_jobs, existing_jobs, harvest_results):
+    kwargs = {"existing_jobs": existing_jobs}
+    if harvest_results is not None and _accepts_harvest(processor):
+        kwargs["harvest_results"] = harvest_results
+    return processor.process_jobs(raw_jobs, **kwargs)
+
+
+def process_with_harvest(processor, raw_jobs, existing_jobs, harvest_results=None):
+    """Score/merge, then stamp source_active from complete harvests only."""
+    processed = _call_processor(processor, raw_jobs, existing_jobs, harvest_results)
+    if harvest_results is None:
+        return processed
+    return reconcile_source_active(existing_jobs, processed, harvest_results)
+
+def execute_scraping_run(companies_filter: str = None, hn_lane: bool = False):
     """
     Core logic meant to be imported by the Streamlit UI or other scripts.
     Returns a dictionary summary.
     """
     setup_logging()
     logger = logging.getLogger()
+
+    # Opt-in HN lane: env var or explicit argument. Default OFF.
+    hn_lane = bool(hn_lane) or os.getenv("HN_LANE") == "1"
 
     # 1. Check for existing lock
     if LOCK_FILE.exists():
@@ -229,7 +321,7 @@ def execute_scraping_run(companies_filter: str = None):
 
         # Use asyncio.run to execute the async logic synchronously
         # returns a dict with ingested_count and processed_count
-        counts = asyncio.run(async_main(companies_filter))
+        counts = asyncio.run(async_main(companies_filter, hn_lane=hn_lane))
         jobs_found = counts["processed_count"]
         ingested_count = counts["ingested_count"]
         duration = time.time() - start_time
@@ -242,6 +334,19 @@ def execute_scraping_run(companies_filter: str = None):
             "jobs_found": jobs_found, # Backwards compatibility
             "duration_seconds": round(duration, 2)
         }
+        for key in (
+            "harvest_ok",
+            "harvest_empty",
+            "harvest_failed",
+            "harvest_partial",
+            "listed_count",
+            "kept_count",
+            "hn_threads",
+            "hn_comments",
+            "hn_rows",
+        ):
+            if key in counts:
+                result[key] = counts[key]
         
         logger.info("=" * 80)
         logger.info(f"Run Complete: {result['status']}")
@@ -274,10 +379,15 @@ def main():
     parser = argparse.ArgumentParser(description="Job Dashboard Scraper (CLI)")
     parser.add_argument("--companies", type=str, help="Comma-separated list of companies to scrape")
     parser.add_argument("--output", type=str, help="Path to write the output result JSON")
+    parser.add_argument(
+        "--hn-lane",
+        action="store_true",
+        help="Opt in to the Hacker News 'Who is hiring?' lane (also HN_LANE=1)",
+    )
     args = parser.parse_args()
     
     print("🚀 Starting Job Scraper CLI...")
-    result = execute_scraping_run(args.companies)
+    result = execute_scraping_run(args.companies, hn_lane=args.hn_lane)
     
     if args.output:
         import json

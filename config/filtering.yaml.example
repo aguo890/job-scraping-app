@@ -35,3 +35,10 @@ restrictions:
   no_clearance: false
   keywords: []
   mobility_friendly: []
+scoring:
+  salary_points_per_1000: 1
+  salary_bump_cap: 400
+filtering:
+  # Over-bar roles (extracted YOE > max_years_experience) clamp to this score so
+  # keyword-inflated senior JDs cannot outrank real fits. See processor.py.
+  yoe_overbar_ceiling: 150

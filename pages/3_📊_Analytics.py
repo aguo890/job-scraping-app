@@ -87,8 +87,17 @@ if data["total_scraped"] == 0:
 # =====================================================================
 # 1. KPI SUMMARY ROW
 # =====================================================================
-st.title("📊 Job Search Analytics")
-st.caption("Your complete job search funnel — inspired by r/csmajors Sankey diagrams.")
+hdr_title, hdr_back, hdr_refresh = st.columns([4, 1.1, 1], vertical_alignment="center")
+with hdr_title:
+    st.title("📊 Job Search Analytics")
+    st.caption("Your complete job search funnel — inspired by r/csmajors Sankey diagrams.")
+with hdr_back:
+    if st.button("⬅️ Dashboard", width="stretch", help="Back to Dashboard"):
+        st.switch_page("dashboard.py")
+with hdr_refresh:
+    if st.button("🔄 Refresh", type="primary", width="stretch", help="Clear cache and reload data"):
+        st.cache_data.clear()
+        st.rerun()
 
 kpi_cols = st.columns(6)
 kpi_data = [
@@ -354,17 +363,3 @@ if data["timeline_data"]:
 else:
     st.info("📝 Apply to jobs and update their status to populate your timeline.")
 
-
-# --- Sidebar: Quick Navigation ---
-with st.sidebar:
-    st.subheader("📊 Analytics")
-    st.caption("Visualize your job search funnel.")
-    st.divider()
-
-    if st.button("⬅️ Back to Dashboard", width="stretch"):
-        st.switch_page("dashboard.py")
-    
-    st.divider()
-    if st.button("🔄 Refresh Data", width="stretch"):
-        st.cache_data.clear()
-        st.rerun()

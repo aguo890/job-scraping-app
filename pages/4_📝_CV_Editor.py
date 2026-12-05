@@ -83,12 +83,14 @@ def show_premium_toast(message="Render Complete", duration_ms=2000):
     """
     components.html(toast_html, height=0, width=0)
 
-from utils.ui_utils import inject_custom_css
+from utils.ui_utils import inject_custom_css, sidebar_label, copy_button
 
 try:
-    from cv_bridge import CVOrchestrator
+    from cv_bridge import CVOrchestrator, resume_download_name
 except ImportError:
     CVOrchestrator = None
+    def resume_download_name(*, person, company='', title='', mode='job'):
+        return f'{(person or "Resume").strip()} CV.pdf'
 
 try:
     import ai_tailor
@@ -108,39 +110,55 @@ def show_fullscreen_preview(pdf_bytes):
     pdf_display = f'<iframe src="data:application/pdf;base64,{base64_pdf}" width="100%" height="85vh" style="border-radius: 8px; border: none;" type="application/pdf"></iframe>'
     st.markdown(pdf_display, unsafe_allow_html=True)
 
-@st.dialog("📘 AI Prompt Guide", width="large")
-def show_ai_prompt_guide():
-    st.markdown("Copy and paste this prompt into your favorite AI model (ChatGPT, Claude, Gemini) alongside the **Job Description** and your **Master CV** YAML.")
-    
-    prompt_text = """**Role:** Act as a ruthless Executive Recruiter and Resume Strategist who specializes in placing candidates in top-tier tech and business roles.
+# Shared by the sidebar one-click Copy button and the guide dialog.
+AI_PROMPT_GUIDE_TEXT = """**Role:** Act as a ruthless Executive Recruiter and Resume Strategist who specializes in placing candidates in top-tier tech and business roles.
 
 **Goal:** Rewrite my resume to ensure I get an interview. Optimize for both the ATS and the human recruiter who spends 6 seconds scanning.
 
 **Philosophy:** Maximum Impact, Zero Fluff. Frame every experience in the most impressive light possible without fabricating facts that will fail a background check.
 
+**CRITICAL INPUT RULES:**
+- My **Master CV YAML** is a long multi-angle *capability inventory* — REFRAME + SELECT; do not dump every bullet.
+- Master is the ONLY source of claims about *me* (companies, titles, work done, metrics).
+- Use web search for company/role market truth. Never invent that I used a tool just because research found it.
+
 **Instructions:**
 
+**PHASE 0: INFORMATION GATHERING (DO THIS FIRST — USE WEB SEARCH)**
+Do not draft the resume yet. Research *more than the JD*. JDs often omit real stack, tools, domain, and what the team actually needs.
+
+Using web search, gather and write a short **Role Intelligence Brief**:
+1. **Company context:** product domain, stage, engineering culture, relevant recent news.
+2. **What they actually use:** tech stack, infra, tools, protocols, platforms (careers pages, engineering blogs, talks, GitHub, job postings for *similar* roles, levels.fyi/team posts, vendor case studies).
+3. **What this role needs:** hard skills, domain knowledge, soft signals (ownership, on-call, OT/field, etc.) beyond keyword lists in the JD.
+4. **JD gaps:** list skills/tools that appear in market signals but are *missing or vague* in the pasted JD.
+5. **Priority keywords:** Top 8–12 hard skills/terms ranked by (a) explicit in JD, then (b) strongly supported by research.
+
+Sources: prefer primary/recent signals. Note uncertainty. If search is unavailable, say so and proceed from JD only.
+
 **PHASE 1: THE STRATEGY**
-Scan the Job Description (JD) and identify the top 5 Hard Skills or Keywords. Use these to anchor the resume. Understand what the company needs and make the resume perfectly compliment that role.
+Combine the JD + Role Intelligence Brief. Identify the top 5 Hard Skills/Keywords that should *anchor* the resume (must be honest against Master).
+Pick 1–2 **angles** from my Master (e.g. backend, OT/controls, infra, 0→1 product, cross-team speed) that best match this role. State what you will emphasize vs de-emphasize.
 
 **PHASE 2: DRAFTING RULES**
 1. **THE VISUAL ANCHORING RULE:**
    Apply bold formatting (`**like this**`) strictly to:
    - ALL Metrics & Numbers (e.g., **20%**, **$1.5M**, **50+ users**).
-   - Hard Skills & Tech Stack matching the JD.
+   - Hard Skills & Tech Stack matching the JD/research *when Master supports them*.
    - Do NOT bold soft words.
 
 2. **THE GOOGLE XYZ FORMULA:**
-   Structure bullets as: "Accomplished [X] as measured by [Y], by doing [Z]."
+   Structure bullets as: "Accomplished [X] as measured by [Y], by doing [Z]." Prefer dense one-idea bullets.
 
 3. **THE KEYWORD MATCH RULE:**
-   Ensure terminology matches the JD verbatim.
+   Prefer JD terminology when accurate; use research keywords only if they honestly map to Master experience.
 
 4. **AGGRESSIVE REFRAMING (The Stretch):**
    Transform passive tasks into high-impact achievements. Remove weak verbs (Learned, Helped, Supported) and replace with (Built, Engineered, Spearheaded).
+   Stretch framing is OK; inventing employers, titles, tools I never used, or fake metrics is NOT.
 
-5. **QUANTIFY EVERYTHING:**
-   Every bullet point MUST have a number. If exact data is missing, confidently estimate a realistic number without adding placeholders.
+5. **QUANTIFY WHEN GROUNDED:**
+   Prefer real metrics from Master. If a number is missing, only estimate when clearly defensible — never invent metrics that would fail a reference check.
 
 6. **CITE TAG RULE:**
    If the source text contains `[cite_start]` or `[cite: N]` tags:
@@ -149,7 +167,9 @@ Scan the Job Description (JD) and identify the top 5 Hard Skills or Keywords. Us
    - **Negative Constraint:** DO NOT start any YAML line with a square bracket `[` unless it is part of a quoted string.
 
 7. **LIMITATIONS:**
-   [INSERT YOUR CONSTRAINTS HERE, e.g., "Do not claim experience past my current role date"]
+   - Do not change official company names or job titles from Master.
+   - Do not claim tools/skills only found in research unless Master supports them (list those as gaps instead).
+   - [INSERT YOUR CONSTRAINTS HERE, e.g., "Do not claim experience past my current role date"]
 
 8. **FORMATTING PRESERVATION (STRICT):**
    The generated YAML MUST include this exact design/settings configuration to ensure a 1-page high-impact layout:
@@ -186,15 +206,30 @@ Scan the Job Description (JD) and identify the top 5 Hard Skills or Keywords. Us
    ```
 
 **OUTPUT FORMAT:**
-1. Strategy Brief: List Top 5 Keywords.
-2. The Resume: Clean Markdown YAML.
-3. Gap Analysis: Identify where we stretched the truth heavily so I can prep.
+1. **Role Intelligence Brief** (from Phase 0): company context, stack/tools they use, role needs, JD gaps, priority keywords.
+2. **Strategy Brief:** Top 5 keywords + chosen Master angles + what you emphasized.
+3. **The Resume:** Clean RenderCV YAML.
+4. **Gap Analysis:** Skills research/JD want that Master does not support (interview prep).
 
 **INPUT DATA:**
-[PASTE YAML RESUME HERE]
+[PASTE MASTER CV YAML HERE]
 [PASTE JOB DESCRIPTION HERE]
+[OPTIONAL: company name + job title + location if not obvious from JD]
 """
-    st.code(prompt_text, language="markdown")
+
+
+@st.dialog("📘 AI Prompt Guide", width="large")
+def show_ai_prompt_guide():
+    intro, copy_col = st.columns([4, 1], vertical_alignment="center")
+    with intro:
+        st.markdown(
+            "Paste this prompt into your favorite AI model with **web search** "
+            "(ChatGPT, Claude, Gemini, Grok, etc.) alongside the **Job Description** and your "
+            "**Master CV** YAML. The model must research beyond the JD first."
+        )
+    with copy_col:
+        copy_button(AI_PROMPT_GUIDE_TEXT, "📋 Copy prompt", primary=True)
+    st.code(AI_PROMPT_GUIDE_TEXT, language="markdown")
 
 st.set_page_config(page_title="CV Editor", layout="wide")
 
@@ -521,72 +556,99 @@ if "is_rendering" not in st.session_state:
 if st.session_state.pop("render_success_toast", False):
     show_premium_toast("✅ Render Complete! 📄", 2000)
 
-# --- SIDEBAR: Job Info, Navigation, Render, Download, AI Tools ---
-with st.sidebar:
+# --- PDF availability (shared by header toolbar + preview) ---
+display_path = st.session_state.get("current_pdf")
+if not display_path:
+    potential_path = os.path.join(orchestrator.output_dir, f"{job_id}.pdf")
+    if os.path.exists(potential_path):
+        display_path = potential_path
+pdf_available = bool(display_path and os.path.exists(display_path))
+
+# --- HEADER ROW 1: context (left) + navigation (right) ---
+hdr_ctx, hdr_nav = st.columns([2.6, 2.4], vertical_alignment="center")
+with hdr_ctx:
     if is_master:
-        st.header("🛠️ MASTER CV")
-        st.warning("You are editing the Master CV source. Changes affect **all** future generations.", icon="⚠️")
+        st.markdown(f"#### 🛠️ Master CV &nbsp;<span style='opacity:.55;font-weight:400;font-size:.8rem'>`{job_id}`</span>", unsafe_allow_html=True)
+        st.caption("⚠️ Editing the Master CV source — changes affect **all** future generations.")
     elif is_playground:
-        st.header("🧪 PLAYGROUND")
-        st.info("Temporary workspace. Your master CV is safe.", icon="🧪")
+        st.markdown(f"#### 🧪 Playground &nbsp;<span style='opacity:.55;font-weight:400;font-size:.8rem'>`{job_id}`</span>", unsafe_allow_html=True)
+        st.caption("Temporary workspace — your Master CV is safe.")
     else:
-        st.header(f"📝 {company}")
-        st.caption(f"**Role**: {title}")
-    st.caption(f"**ID**: `{job_id}`")
+        st.markdown(f"#### 📝 {company} &nbsp;<span style='opacity:.55;font-weight:400;font-size:.8rem'>`{job_id}`</span>", unsafe_allow_html=True)
+        st.caption(f"**Role:** {title}")
+with hdr_nav:
+    nav_back, nav_master, nav_play = st.columns(3)
+    with nav_back:
+        if st.button("⬅️ Dashboard", width="stretch", help="Back to Dashboard"):
+            if is_master or is_playground:
+                # Clear special mode state on exit
+                st.session_state.pop("active_job", None)
+                st.session_state.pop("current_editing_job_id", None)
+            st.switch_page("dashboard.py")
+    with nav_master:
+        if st.button("🛠️ Master CV", width="stretch", help="Edit Master Template", key="editor_nav_master", disabled=is_master):
+            st.query_params.update({"job_id": "master_cv"})
+            st.session_state["active_job"] = SPECIAL_ROUTING_JOBS["master_cv"]
+            st.rerun()
+    with nav_play:
+        if st.button("🧪 Playground", width="stretch", help="Scratch Pad", key="editor_nav_playground", disabled=is_playground):
+            st.query_params.update({"job_id": "playground"})
+            st.session_state["active_job"] = SPECIAL_ROUTING_JOBS["playground"]
+            st.rerun()
 
-    st.divider()
-
-    # --- 📄 Draft Management ---
-    save_cols = st.columns([1, 1])
-    with save_cols[0]:
+# --- HEADER ROW 2: document actions (rendered later next to the view toggle) ---
+def render_document_actions():
+    """Save Draft / Download / Full Screen / Mark as Applied. Called from the workspace header."""
+    act_save, act_dl, act_fs, act_applied = st.columns([1, 1, 1, 1.25])
+    with act_save:
         if st.button("💾 Save Draft", help="Persist changes to disk draft file", width="stretch"):
             content_to_save = st.session_state.get("yaml_editor", "")
             if save_draft_to_disk(job_id, content_to_save):
                 st.toast("Draft saved to disk! 📦")
-    with save_cols[1]:
-        st.caption(f"Last Sync: {datetime.now().strftime('%H:%M:%S')}")
 
-    # Download button (if PDF exists)
-    display_path = st.session_state.get("current_pdf")
-    if not display_path:
-        potential_path = os.path.join(orchestrator.output_dir, f"{job_id}.pdf")
-        if os.path.exists(potential_path):
-            display_path = potential_path
-
-    if display_path and os.path.exists(display_path):
-        # Sanitize for filename
-        clean_company = re.sub(r'[^a-zA-Z0-9]', '_', company)
-        clean_title = re.sub(r'[^a-zA-Z0-9]', '_', title)
-        # Collapse multiple underscores
-        # [AI CONTEXT: Dynamic Naming Fix #17]
+    if pdf_available:
         user_name = get_user_name_from_yaml(st.session_state["editor_yaml"])
-        clean_name = re.sub(r'[^a-zA-Z0-9]+', '_', user_name).strip('_')
-        
-        today_str = datetime.now().strftime("%Y-%m-%d")
-        nice_filename = f"{clean_name}_{clean_title}_{clean_company}_{today_str}.pdf"
+        mode = 'master' if is_master else ('playground' if is_playground else 'job')
+        nice_filename = resume_download_name(
+            person=user_name, company=company, title=title, mode=mode,
+        )
         mtime = int(os.path.getmtime(display_path))
-        
         with open(display_path, "rb") as f:
             pdf_data = f.read()
-
-        # --- Sidebar PDF Toolbar ---
-        pdf_cols = st.columns([1, 1])
-        with pdf_cols[0]:
+        with act_dl:
             st.download_button(
                 "⏳ Rendering..." if st.session_state["is_rendering"] else "⬇️ Download",
                 data=pdf_data,
                 file_name=nice_filename,
                 mime="application/pdf",
-                use_container_width=True,
+                width="stretch",
                 key=f"dl_{job_id}_{mtime}",
                 disabled=st.session_state["is_rendering"]
             )
-        with pdf_cols[1]:
-            if st.button("🔍 Full Screen", use_container_width=True, disabled=st.session_state["is_rendering"]):
+        with act_fs:
+            if st.button("🔍 Full Screen", width="stretch", disabled=st.session_state["is_rendering"]):
                 show_fullscreen_preview(pdf_data)
+    else:
+        with act_dl:
+            st.button("⬇️ Download", width="stretch", disabled=True, help="Render a PDF first (Save & Render)")
+        with act_fs:
+            st.button("🔍 Full Screen", width="stretch", disabled=True, help="Render a PDF first (Save & Render)")
 
+    with act_applied:
+        # Disable "Mark as Applied" in master/playground mode
+        if st.button("🚀 Mark as Applied", type="primary", width="stretch",
+                     help="Not available in this mode." if (is_master or is_playground) else "Mark as Applied and return to Dashboard",
+                     disabled=(is_master or is_playground)):
+            mark_as_applied(job_id)
+            st.toast("Application Submitted! Returning to Dashboard...", icon="🚀")
+            time.sleep(1.5)
+            st.switch_page("dashboard.py")
+
+# --- SIDEBAR: settings + AI tools (actions live in the header) ---
+with st.sidebar:
+    sidebar_label("📄 Document")
     # Reset Button
-    if st.button("🔄 Sync with Master CV", help="Discard current edits and pull the latest data from your Master CV. (You can then re-tailor with AI)"):
+    if st.button("🔄 Sync with Master CV", width="stretch", help="Discard current edits and pull the latest data from your Master CV. (You can then re-tailor with AI)"):
         try:
             # 1. Remove tailored file if it exists (not for master mode)
             if not is_master:
@@ -609,26 +671,8 @@ with st.sidebar:
         except Exception as e:
             st.error(f"Error resetting: {e}")
 
-    st.divider()
-
-    # --- Workspaces (Corrected Navigation) ---
-    st.header("🛠️ Workspaces")
-    col_w1, col_w2 = st.columns(2)
-    with col_w1:
-        if st.button("🛠️ Master CV", use_container_width=True, help="Edit Master Template", key="editor_nav_master"):
-            st.query_params.update({"job_id": "master_cv"})
-            st.session_state["active_job"] = SPECIAL_ROUTING_JOBS["master_cv"]
-            st.rerun()
-    with col_w2:
-        if st.button("🧪 Playground", use_container_width=True, help="Scratch Pad", key="editor_nav_playground"):
-            st.query_params.update({"job_id": "playground"})
-            st.session_state["active_job"] = SPECIAL_ROUTING_JOBS["playground"]
-            st.rerun()
-
-    st.divider()
-
     # --- ⚙️ Workspace Layout Settings ---
-    st.subheader("⚙️ Settings")
+    sidebar_label("⚙️ Layout")
     
     # AI-CONTEXT: Callback to save preference to disk immediately on change.
     # This survives page navigation, hard reloads, and server restarts.
@@ -652,12 +696,12 @@ with st.sidebar:
         ["Stacked", "Tabbed"], 
         key="workspace_layout", 
         horizontal=True,
+        label_visibility="collapsed",
         on_change=sync_layout_to_disk
     )
 
     # --- 🎨 Theme Switcher ---
-    st.divider()
-    st.subheader("🎨 Resume Theme")
+    sidebar_label("🎨 Resume Theme")
     
     available_themes = [
         "classic", "sb2nov", "moderncv", "engineeringresumes", 
@@ -675,12 +719,15 @@ with st.sidebar:
     except ValueError:
         default_index = 0
 
-    selected_theme = st.selectbox(
-        "Template Style",
-        options=available_themes,
-        index=default_index,
-        help="Instantly swap the visual template of your resume."
-    )
+    theme_col, pin_col = st.columns([3, 1], vertical_alignment="center")
+    with theme_col:
+        selected_theme = st.selectbox(
+            "Template Style",
+            options=available_themes,
+            index=default_index,
+            label_visibility="collapsed",
+            help="Instantly swap the visual template of your resume."
+        )
 
     if selected_theme != current_theme:
         new_yaml = apply_theme_to_yaml(current_yaml, selected_theme)
@@ -691,7 +738,9 @@ with st.sidebar:
 
     # --- # AGENT_NOTE: Issue #21 Persistence Fix ---
     # Provision for setting the selected theme as the global default for the Master CV.
-    if st.button("📌 Set as Default Theme", help="Updates the Master CV source file to use this theme for all future jobs.", width="stretch"):
+    with pin_col:
+        set_default = st.button("📌", help="Set as default theme: updates the Master CV source file to use this theme for all future jobs.", width="stretch")
+    if set_default:
         with st.spinner("Updating Master CV..."):
             result = orchestrator.set_master_theme(selected_theme)
             if result.get("success"):
@@ -699,17 +748,19 @@ with st.sidebar:
             else:
                 st.error(f"Failed to update master theme: {result.get('error')}")
 
-    st.divider()
-
     # --- 🧠 AI Assistance & Strategy ---
-    st.subheader("🧠 AI Assistance & Strategy")
-    st.info("💡 **To Render PDF**, please use the **Save & Render** button inside the editor window or press `Cmd/Ctrl + Enter`.")
+    sidebar_label("🧠 AI Assistance")
+    st.caption("Render: **Save & Render** or `Cmd/Ctrl+Enter`")
     
-    if st.button("📘 AI Prompt Guide", use_container_width=True, help="Get the manual copy/paste prompt for external LLMs"):
-        show_ai_prompt_guide()
+    guide_col, copy_col = st.columns(2, vertical_alignment="center")
+    with guide_col:
+        if st.button("📘 Guide", width="stretch", help="Read the AI prompt guide (copy/paste prompt for external LLMs)"):
+            show_ai_prompt_guide()
+    with copy_col:
+        copy_button(AI_PROMPT_GUIDE_TEXT, "📋 Copy", height=34)
         
     if is_master or is_playground:
-        st.info("Auto AI Tailoring is disabled in this mode (no job context).")
+        st.caption("Auto-tailor needs a job context.")
     elif ai_tailor:
         if st.button("🤖 Auto-Tailor with AI", type="primary", width="stretch", help="Auto-update CV using DeepSeek R1."):
             with st.status("🧠 Ghostwriter is working...", expanded=True) as status:
@@ -764,52 +815,40 @@ with st.sidebar:
     else:
         st.warning("AI module not available.")
 
-    if st.button("⬅️ Back to Dashboard", width="stretch"):
-        if is_master or is_playground:
-            # Clear special mode state on exit
-            st.session_state.pop("active_job", None)
-            st.session_state.pop("current_editing_job_id", None)
-        st.switch_page("dashboard.py")
 
-    # Application Workflow
-    def mark_as_applied(target_id):
-        """Mark job as applied in tracking.json"""
-        tracking_file = os.path.join(parent_dir, "data", "tracking.json")
-        if os.path.exists(tracking_file):
-            try:
-                with open(tracking_file, "r", encoding="utf-8") as f:
-                    data = json.load(f)
-            except json.JSONDecodeError:
-                data = {}
-        else:
+# Application Workflow (called from the header toolbar)
+def mark_as_applied(target_id):
+    """Mark job as applied in tracking.json"""
+    tracking_file = os.path.join(parent_dir, "data", "tracking.json")
+    if os.path.exists(tracking_file):
+        try:
+            with open(tracking_file, "r", encoding="utf-8") as f:
+                data = json.load(f)
+        except json.JSONDecodeError:
             data = {}
-            
-        if target_id not in data:
-            data[target_id] = {}
-            
-        data[target_id]["status"] = "Applied"
-        data[target_id]["saved"] = True
-        data[target_id]["date_applied"] = datetime.now().isoformat()
+    else:
+        data = {}
         
-        with open(tracking_file, "w", encoding="utf-8") as f:
-            json.dump(data, f, indent=2)
-            
-        # [CLEANUP] Remove draft file after application
-        dp = get_draft_path(target_id)
-        if dp and os.path.exists(dp):
-            try:
-                os.remove(dp)
-            except Exception:
-                pass
+    if target_id not in data:
+        data[target_id] = {}
+        
+    data[target_id]["status"] = "Applied"
+    data[target_id]["saved"] = True
+    data[target_id]["date_applied"] = datetime.now().isoformat()
+    
+    with open(tracking_file, "w", encoding="utf-8") as f:
+        json.dump(data, f, indent=2)
+        
+    # [CLEANUP] Remove draft file after application
+    dp = get_draft_path(target_id)
+    if dp and os.path.exists(dp):
+        try:
+            os.remove(dp)
+        except Exception:
+            pass
 
-    # Disable "Mark as Applied" in master/playground mode
-    if st.button("🚀 Mark as Applied", type="primary", width="stretch",
-                 help="Not available in this mode." if (is_master or is_playground) else "Mark as Applied and return to Dashboard",
-                 disabled=(is_master or is_playground)):
-        mark_as_applied(job_id)
-        st.toast("Application Submitted! Returning to Dashboard...", icon="🚀")
-        time.sleep(1.5)
-        st.switch_page("dashboard.py")# --- 4. Modular UI Components ---
+
+# --- 4. Modular UI Components ---
 def render_editor_workspace(job_id, company, title, is_master, is_playground):
     """
     AI-CONTEXT: Encapsulates the CV editor and toolbar. 
@@ -935,6 +974,9 @@ layout = st.session_state.get("workspace_layout", "Stacked")
 
 # Pass arguments explicitly for scope safety
 if layout == "Stacked":
+    _, ws_actions = st.columns([1.5, 3], vertical_alignment="center")
+    with ws_actions:
+        render_document_actions()
     render_editor_workspace(job_id, company, title, is_master, is_playground)
     st.divider()
     with st.expander("📄 PDF Preview & Download", expanded=True):
@@ -948,12 +990,16 @@ else:
     if "workspace_view_mode" not in st.session_state:
         st.session_state["workspace_view_mode"] = "📝 Code Editor"
 
-    st.segmented_control(
-        "Workspace View Toggle",
-        ["📝 Code Editor", "👁️ Rendered Preview"],
-        key="workspace_view_mode",
-        label_visibility="collapsed"
-    )
+    ws_toggle, ws_actions = st.columns([1.5, 3], vertical_alignment="center")
+    with ws_toggle:
+        st.segmented_control(
+            "Workspace View Toggle",
+            ["📝 Code Editor", "👁️ Rendered Preview"],
+            key="workspace_view_mode",
+            label_visibility="collapsed"
+        )
+    with ws_actions:
+        render_document_actions()
     
     view_mode = st.session_state["workspace_view_mode"]
 

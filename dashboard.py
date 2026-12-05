@@ -10,12 +10,70 @@ import streamlit as st
 import pandas as pd
 import json
 import ast
-from utils.ui_utils import format_status_df, inject_custom_css
+from utils.ui_utils import format_status_df, inject_custom_css, sidebar_label, sidebar_lines, compact_metric_grid
+from utils.viewport import dataframe_height_to_fit, viewport_height
 from utils.data_manager import JobDataService
 
 
 # Silence pandas downcasting warning
 pd.set_option('future.no_silent_downcasting', True)
+
+_POSTED_BLANK = frozenset({"", "none", "nat", "nan"})
+
+
+def is_source_closed(row) -> bool:
+    """True only for explicit False. Missing/None/True are not closed."""
+    value = row.get("source_active") if hasattr(row, "get") else None
+    if isinstance(value, bool):
+        return value is False
+    item = getattr(value, "item", None)
+    if not callable(item):
+        return False
+    try:
+        value = item()
+    except Exception:
+        return False
+    return isinstance(value, bool) and value is False
+
+
+def job_posting_url(row) -> str | None:
+    """Specific posting URL, or None when closed (no '#' / generic board)."""
+    if is_source_closed(row):
+        return None
+    url = row.get("url") if hasattr(row, "get") else None
+    if url is None or (isinstance(url, float) and url != url):
+        return "#"
+    text = str(url).strip()
+    if not text or text.lower() in _POSTED_BLANK:
+        return "#"
+    return text
+
+
+def _nonempty_posted(series: pd.Series) -> pd.Series:
+    as_str = series.astype("string")
+    blank = as_str.isna() | as_str.str.strip().str.lower().isin(_POSTED_BLANK)
+    return series.mask(blank)
+
+
+def _parse_posted_strings(series: pd.Series) -> pd.Series:
+    raw = _nonempty_posted(series)
+    parsed = pd.to_datetime(raw, errors="coerce", format="ISO8601", utc=True)
+    missing = parsed.isna() & raw.notna()
+    if not missing.any():
+        return parsed
+    return parsed.fillna(pd.to_datetime(raw[missing], errors="coerce", utc=True))
+
+
+def posted_datetimes(df: pd.DataFrame) -> pd.Series:
+    """Canonical date_posted_iso first, then legacy date_posted. Unknown is NaT."""
+    empty = pd.Series(pd.NaT, index=df.index, dtype="datetime64[ns, UTC]")
+    parsed = empty
+    if "date_posted_iso" in df.columns:
+        parsed = _parse_posted_strings(df["date_posted_iso"])
+    if "date_posted" in df.columns:
+        parsed = parsed.fillna(_parse_posted_strings(df["date_posted"]))
+    return parsed
+
 
 try:
     from cv_bridge import CVOrchestrator
@@ -104,14 +162,6 @@ raw_data_obj = payload.get("data", pd.DataFrame())
 is_mock = payload.get("is_mock", False)
 df_jobs_raw = raw_data_obj.copy()
 
-# Sideboard: Status & Stats
-with st.sidebar:
-    # --- Controls ---
-
-    if st.button("🔄 Force Refresh Data", type="primary", width="stretch"):
-        st.cache_data.clear()
-        st.rerun()
-
 if df_jobs_raw.empty and not is_mock:
     st.warning("⚠️ No data found. Head to the Scraper page to start.")
     if st.button("🚀 Go to Scraper", width="stretch"):
@@ -174,11 +224,8 @@ df_jobs.loc[offer_mask, 'display_title'] = "🎉 " + df_jobs.loc[offer_mask, 'di
 # Update the main title column
 df_jobs['title'] = df_jobs['display_title']
 
-# --- Sidebar ---
+# --- Sidebar: status only (actions live in the header row below) ---
 with st.sidebar:
-    # --- Quick Stats ---
-    st.subheader("📊 Quick Insights")
-    
     # Calculate stats
     total_jobs = len(df_jobs)
     num_companies = df_jobs['company'].nunique()
@@ -189,81 +236,55 @@ with st.sidebar:
     num_rejected = len([v for v in tracking_data.values() if v.get('status') == 'Rejected'])
     num_saved_unapplied = int((df_jobs['is_saved'] & (df_jobs['Status'] != 'Applied')).sum())
     avg_score = df_jobs['score'].mean()
-    
-    with st.container(border=True):
-        if is_mock:
-            st.caption("⚠️ Mock Data")
-        col_a, col_b = st.columns(2)
-        col_a.metric("Total Jobs", total_jobs)
-        col_b.metric("Companies", num_companies)
 
-    with st.container(border=True):
-        if is_mock:
-            st.caption("⚠️ Mock Data")
-        col_c, col_d = st.columns(2)
-        col_c.metric("⭐ Saved", num_saved)
-        col_d.metric("📝 Applied", num_applied)
+    sidebar_label("📊 Quick Insights" + (" · ⚠️ mock data" if is_mock else ""))
+    compact_metric_grid([
+        ("Total Jobs", total_jobs), ("Companies", num_companies), ("⭐ Saved", num_saved),
+        ("📝 Applied", num_applied), ("🎤 Interviewing", num_interviewing), ("🎉 Offers", num_offers),
+        ("📋 To apply", num_saved_unapplied), ("❌ Rejected", num_rejected),
+        ("Avg Score", f"{avg_score:.1f}"),
+    ])
 
-    with st.container(border=True):
-        if is_mock:
-            st.caption("⚠️ Mock Data")
-        col_e, col_f = st.columns(2)
-        col_e.metric("🎤 Interviewing", num_interviewing)
-        col_f.metric("🎉 Offers", num_offers)
-
-    with st.container(border=True):
-        if is_mock:
-            st.caption("⚠️ Mock Data")
-        col_g, col_h = st.columns(2)
-        col_g.metric("📋 TODO", num_saved_unapplied, help="Saved but not yet applied")
-        col_h.metric("❌ Rejected", num_rejected)
-
-    with st.container(border=True):
-        if is_mock:
-            st.caption("⚠️ Mock Data")
-        st.metric("Avg Score", f"{avg_score:.1f}")
-
-
-    if 'date_posted' in df_jobs.columns:
-        dates = pd.to_datetime(df_jobs['date_posted'], errors='coerce', format='ISO8601').dropna()
-        if not dates.empty:
-            st.caption(f"📅 {dates.min().strftime('%b %d')} – {dates.max().strftime('%b %d, %Y')}")
+    dates = posted_datetimes(df_jobs).dropna()
+    if not dates.empty:
+        st.caption(f"📅 {dates.min().strftime('%b %d')} – {dates.max().strftime('%b %d, %Y')}")
 
     # --- System Status (Hardened SRE Dashboard) ---
-    st.sidebar.subheader("⚙️ System Health")
-    
-    # 1. Ingestion Strategy
+    health = []
     app_config = load_config()
-    drop_enabled = app_config.get('restrictions', {}).get('drop_restricted', False)
-    if drop_enabled:
-        st.sidebar.info("🗑️ **Hard Drop Active:** Restricted jobs are permanently dropped during ingestion.")
-    
-    # 2. Data Source Logic (Live vs Local)
-    data_source_origin = payload.get("source", "Local Disk")
-    if data_source_origin == "GitHub (Live)":
-        st.sidebar.success(f"🌐 **Data Source:** {data_source_origin}")
-    else:
-        st.sidebar.caption(f"📂 **Data Source:** {data_source_origin}")
+    if app_config.get('restrictions', {}).get('drop_restricted', False):
+        health.append("🗑️ <b>Hard drop</b> active — restricted jobs dropped at ingest")
 
-    # 3. DR Backup Status (Visual Logic)
+    data_source_origin = payload.get("source", "Local Disk")
+    health.append(("🌐" if data_source_origin == "GitHub (Live)" else "📂") + f" <b>Source:</b> {data_source_origin}")
+
     backup_status = JobDataService.get_backup_status()
     b_msg = backup_status.get("status", "Unknown")
     b_time = backup_status.get("timestamp", "N/A")
-    
     if b_msg == "success":
-        st.sidebar.caption(f"💾 **DR Backup:** ✅ {b_time}")
+        health.append(f"💾 <b>DR Backup:</b> ✅ {b_time}")
     elif b_msg == "No Backup Found":
-        st.sidebar.caption("💾 **DR Backup:** ⚠️ No Sync Detected")
+        health.append("💾 <b>DR Backup:</b> ⚠️ no sync detected")
     else:
-        st.sidebar.error(f"💾 **DR Backup:** ❌ {b_msg}")
+        health.append(f"💾 <b>DR Backup:</b> ❌ {b_msg}")
 
-    st.divider()
+    sidebar_label("⚙️ System Health")
+    sidebar_lines(health)
 
-    # --- Workspaces ---
-    st.header("🛠️ Workspaces")
-    col_w1, col_w2 = st.columns(2)
-    with col_w1:
-        if st.button("🛠️ Master CV", use_container_width=True, help="Edit Master Template"):
+    # Zero-height probe reporting window.innerHeight; used to size the jobs table to the viewport.
+    browser_height = viewport_height()
+
+# --- Header row: main view (left) + actions (right) ---
+hdr_view, _, hdr_actions = st.columns([2.2, 0.2, 2.4], vertical_alignment="center")
+
+with hdr_actions:
+    act_refresh, act_master, act_play = st.columns(3)
+    with act_refresh:
+        if st.button("🔄 Refresh", type="primary", width="stretch", help="Force refresh data"):
+            st.cache_data.clear()
+            st.rerun()
+    with act_master:
+        if st.button("🛠️ Master CV", width="stretch", help="Edit Master Template"):
             st.query_params.update({"job_id": "master_cv"})
             st.session_state["active_job"] = {
                 "id": "master_cv",
@@ -272,8 +293,8 @@ with st.sidebar:
                 "is_master": True
             }
             st.switch_page("pages/4_📝_CV_Editor.py")
-    with col_w2:
-        if st.button("🧪 Playground", use_container_width=True, help="Scratch Pad"):
+    with act_play:
+        if st.button("🧪 Playground", width="stretch", help="Scratch Pad"):
             st.query_params.update({"job_id": "playground"})
             st.session_state["active_job"] = {
                 "id": "playground",
@@ -283,14 +304,7 @@ with st.sidebar:
             }
             st.switch_page("pages/4_📝_CV_Editor.py")
 
-    st.divider()
-
-    # --- Filters ---
-    st.header("Filters")
-
-    # --- Quick Filter Shortcuts ---
-    st.subheader("Main View", divider="gray")
-    
+with hdr_view:
     view_options = {
         "Feed": "🆕 Feed",
         "Shortlist": "⭐ Shortlist",
@@ -388,14 +402,27 @@ with st.sidebar:
 # DO NOT RE-ENABLE WITHOUT EXPLICIT USER CONSENT.
 # st.title("🎯 Job Hunter Dashboard")
 
+# Vertical space around the jobs table, so the table can be sized to fit the viewport
+# (no main-area scrolling). Base = header row + search row + filters expander + caption
+# (274px) + two toolbar rows + padding (208px) + the collapsed "Scoring Breakdown" expander
+# shown when one job is selected (48px), measured in Streamlit 1.50 at default zoom.
+# The selection-dependent part is reserved unconditionally: `height` is part of the
+# dataframe's widget identity, so changing it on selection would reset the selection.
+# Conditional banners add their own height below as they are rendered.
+table_reserved_px = 530
+if selected_view == "All":
+    table_reserved_px += 46  # Hide Rejected / Hide Hidden checkbox row in the header
+
 if is_mock:
     st.warning("⚠️ **[INTERNAL_TEST_STUB]** — Currently using generated mock data for UI testing. Scrape history unavailable.")
     st.divider()
+    table_reserved_px += 90
 else:
     # Check for Active Scraper
     if JobDataService.is_scraper_running():
         st.info("🚀 **Scraper In Progress:** The background engine is currently searching for new listings. Refresh in a few minutes.")
         st.divider()
+        table_reserved_px += 90
 
 
 # --- 🔍 PRIMARY DASHBOARD CONTROLS ---
@@ -450,11 +477,10 @@ with st.expander("🔍 More Filters & Refinement", expanded=False):
     with f_col3:
         # Date and Mobility
         date_range = None
-        if 'date_posted' in df_jobs.columns:
-            dates = pd.to_datetime(df_jobs['date_posted'], errors='coerce', format='ISO8601').dropna()
-            if not dates.empty:
-                min_date, max_date = dates.min().date(), dates.max().date()
-                date_range = st.date_input("📅 Date Range", value=(min_date, max_date), key="filter_date_range")
+        dates = posted_datetimes(df_jobs).dropna()
+        if not dates.empty:
+            min_date, max_date = dates.min().date(), dates.max().date()
+            date_range = st.date_input("📅 Date Range", value=(min_date, max_date), key="filter_date_range")
         
         # Mobility (Visa/ITAR)
         config = load_config()
@@ -502,21 +528,25 @@ elif 'Mobility' in filtered_df.columns:
 if selected_view == "Feed":
     # Feed = New AND Not Saved AND Not Rejected AND Not Hidden
     # "Inbox Zero" - as soon as you save or apply, it leaves the feed.
+    # Ghost-job gating (2026-12-05): employer-unlisted postings never surface here.
     filtered_df = filtered_df[
         (filtered_df['Status'] == 'New') & 
         (filtered_df['is_saved'] == False) &
         (filtered_df['Status'] != 'Rejected') &
-        (filtered_df['Status'] != 'Hidden')
+        (filtered_df['Status'] != 'Hidden') &
+        (~filtered_df.apply(is_source_closed, axis=1))
     ]
 
 elif selected_view == "Shortlist":
     # Shortlist = Saved AND Not Applied/Interviewing/Offer
     # We want to see what we saved but haven't acted on yet.
     # We generaly exclude 'Rejected' here unless explicitly desired, but standard flow implies Shortlist is for "To Apply"
+    # Ghost-job gating (2026-12-05): employer-unlisted postings never surface here.
     active_statuses = ['New', 'Saved'] 
     filtered_df = filtered_df[
         (filtered_df['is_saved'] == True) & 
-        (filtered_df['Status'].isin(active_statuses))
+        (filtered_df['Status'].isin(active_statuses)) &
+        (~filtered_df.apply(is_source_closed, axis=1))
     ]
 
 elif selected_view == "Tracking":
@@ -554,8 +584,8 @@ if sel_seasons:
     filtered_df = filtered_df[filtered_df['Season_Display'].isin(sel_seasons)]
 
 # Date range filter
-if 'date_posted' in df_jobs.columns and date_range is not None:
-    dates_parsed = pd.to_datetime(filtered_df['date_posted'], errors='coerce', format='ISO8601')
+if date_range is not None:
+    dates_parsed = posted_datetimes(filtered_df)
     if isinstance(date_range, tuple) and len(date_range) == 2:
         start_date, end_date = date_range
         mask = (dates_parsed.dt.date >= start_date) & (dates_parsed.dt.date <= end_date)
@@ -594,7 +624,7 @@ event = st.dataframe(
     },
     width="stretch",
     hide_index=True,
-    height=530
+    height=dataframe_height_to_fit(table_reserved_px, browser_height)
 )
 
 # --- FOOTER ---
@@ -702,22 +732,17 @@ if selected_indices:
             with col_cv1:
                 company_name = selected_job_row.get('company', 'Unknown')
                 job_title = selected_job_row.get('title', 'Unknown')
-                
-                # Metadata-Driven Link Rendering (Quality Check: Verification Ledger)
-                enrichment = selected_job_row.get('enrichment') or {}
-                status = enrichment.get('status', 'pending')
-                
-                # Verified marketing pages are the primary target
-                if status == 'verified':
-                    display_url = selected_job_row.get('careers_page')
-                else:
-                    # Fallback for pending/unverified entries: use normalized UI link or legacy
-                    display_url = selected_job_row.get('job_board_url') or selected_job_row.get('url', '#')
-                
+                display_url = job_posting_url(selected_job_row)
+                closed = is_source_closed(selected_job_row)
+                label = f"{company_name} — {job_title}"
+                if display_url:
+                    label = f"[{label}]({display_url})"
                 if has_resume:
-                    st.markdown(f"📄 **Resume**: `{resume_file}`  |  [{company_name} — {job_title}]({display_url})")
+                    st.markdown(f"📄 **Resume**: `{resume_file}`  |  {label}")
                 else:
-                    st.markdown(f"📝 **No Resume Yet** |  [{company_name} — {job_title}]({display_url})")
+                    st.markdown(f"📝 **No Resume Yet** |  {label}")
+                if closed:
+                    st.caption("No longer listed by employer")
             with col_cv2:
                 btn_label = "📄 View Resume" if has_resume else "📝 Create Resume"
                 if st.button(btn_label, type="primary", width="stretch"):

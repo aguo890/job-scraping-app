@@ -1,0 +1,557 @@
+# comp_bands.yaml — curated compensation-band reference for the job scraper
+#
+# WHY THIS FILE EXISTS
+# --------------------
+# jobs_agg.json cannot be trusted as a comp source:
+#   * Workday (cxs) postings carry no salary fields at all.
+#   * Many Greenhouse/Ashby boards omit the band from the API description.
+#   * Where a band IS present, `salary_display` is the band MIDPOINT, not the
+#     posted range (Oklo lesson: live JD $115K-$190K showed as "$152K").
+#   * Some postings only show the band on the live page, not in the API
+#     (Snowflake lesson: $160K-$230K absent from the Ashby description).
+#
+# levels.fyi was probed 2026-12-05 and is NOT usable from a script
+# (/js/salaryData.json -> 403, company pages -> 403, /t/* -> AWS WAF 202
+# challenge). This table is the fallback of record. See docs/scraping/COMP.md.
+#
+# SCHEMA
+# ------
+# companies[]:
+#   company        canonical name as it appears in jobs_agg.json (or the log)
+#   aliases        other names the same employer appears under
+#   source         "live posting page" | "levels.fyi scrape" | "manual"
+#                  | "jobs_agg posted band"   (last = API range, not page-verified)
+#   source_ref     exact provenance (log row / posting)
+#   last_verified  ISO date the number was last checked
+#   basis          "posted_role_band" (default) | "observed_envelope"
+#   bands[]:
+#     base_min, base_max   annual base in `currency` (usually USD)
+#     currency             default USD; CAD for Cohere Canada
+#     locations            location strings this band applies to ([] = anywhere)
+#     role_note            role/level scope for this band
+#     equity_note          equity/bonus language from the posting
+#
+# LOOKUP: exact company name first, then aliases (case-insensitive). If several
+# bands match a job's location, the first matching band wins; the report prints
+# all variants for the company so nothing is hidden.
+#
+# RULES
+#   - Never invent a number. If a company has no verified band, leave it out and
+#     let the report list it as a curation-backlog item.
+#   - A single number (base_min == base_max) means the posting showed a flat
+#     figure, not that the band is a point estimate.
+#   - TRAP: the application log sometimes recorded `salary_display` (the band
+#     MIDPOINT) as if it were the band. Five such entries were corrected on
+#     2026-12-05 by reading the ATS range back out of jobs_agg.json (Thinking
+#     Machines $325K -> $300K-$350K, Modal $250K -> $200K-$300K, Sierra $310K ->
+#     $230K-$390K, Notion $255K -> $230K-$280K, SambaNova $164K ->
+#     $131.2K-$196.8K). Always cross-check a flat figure against the feed.
+#   - Re-verify against the live posting page before relying on a band for a
+#     real negotiation; these are scraped/logged observations, not offers.
+
+version: 1
+updated: 2026-12-05
+currency: USD
+
+companies:
+  - company: Lambda Labs
+    aliases: [Lambda]
+    source: live posting page
+    source_ref: "APPLICATION_LOG.md 2026-11-24 — SWE, Data Center Tooling (Ashby 08addfcf)"
+    last_verified: 2026-11-24
+    bands:
+      - base_min: 255000
+        base_max: 340000
+        locations: [San Francisco, San Jose, SF, "Bay Area"]
+        role_note: "Software Engineer, Data Center Tooling"
+        equity_note: "equity per posting (amount not stated)"
+
+      - base_min: 230000
+        base_max: 306000
+        locations: [Bellevue]
+        role_note: "same req, Bellevue location band"
+        equity_note: "equity per posting (amount not stated)"
+
+  - company: Etched
+    source: live posting page
+    source_ref: "APPLICATION_LOG.md 2026-11-26 — Supercomputing Engineer, Fleet Software"
+    last_verified: 2026-11-26
+    bands:
+      - base_min: 175000
+        base_max: 350000
+        locations: [San Jose]
+        role_note: "Supercomputing Engineer, Fleet Software; on-site"
+        equity_note: "significant equity"
+
+  - company: Thinking Machines Lab
+    aliases: [Thinking Machines]
+    source: jobs_agg posted band
+    source_ref: "APPLICATION_LOG.md 2026-11-26 recorded $325K; jobs_agg ashby_thinkingmachines_9d863c78 shows the posted $300K–$350K range ($325K is its midpoint)"
+    last_verified: 2026-12-05
+    bands:
+      - base_min: 300000
+        base_max: 350000
+        locations: [San Francisco, New York]
+        role_note: "SWE, Evaluation Platform / Infra; on-site SF/NY"
+        equity_note: "not stated"
+
+  - company: Cohere
+    source: live posting page
+    source_ref: "APPLICATION_LOG.md 2026-11-28 — SWE GPU Infrastructure + FDE Agentic Platform"
+    last_verified: 2026-11-28
+    bands:
+      - base_min: 200000
+        base_max: 325000
+        locations: [California, CA, New York, NY, Washington, WA, Seattle]
+        role_note: "SWE, GPU Infrastructure — CA/NY/WA band"
+        equity_note: "equity offered"
+
+      - base_min: 175000
+        base_max: 290000
+        locations: [Memphis, Tennessee, TN, "United States"]
+        role_note: "SWE, GPU Infrastructure — all-other-US band"
+        equity_note: "equity offered"
+
+      - base_min: 140000
+        base_max: 325000
+        locations: [California, CA, New York, NY, Washington, WA, Seattle]
+        role_note: "FDE, Agentic Platform — CA/NY/WA band"
+        equity_note: "equity offered"
+
+      - base_min: 120000
+        base_max: 275000
+        locations: [Memphis, Tennessee, TN, "United States"]
+        role_note: "FDE, Agentic Platform — all-other-US band"
+        equity_note: "equity offered"
+
+      - base_min: 250000
+        base_max: 400000
+        currency: CAD
+        locations: [Canada, Toronto, Montreal, Vancouver, Ottawa]
+        role_note: "SWE, GPU Infrastructure — Canada band"
+        equity_note: "equity offered"
+
+  - company: Baseten
+    source: live posting page
+    source_ref: "APPLICATION_LOG.md 2026-11-26 — SWE, Inference Product"
+    last_verified: 2026-11-26
+    bands:
+      - base_min: 200000
+        base_max: 400000
+        locations: []
+        role_note: "SWE, Inference Product (office not recorded in log)"
+        equity_note: "equity"
+
+  - company: Fireworks AI
+    aliases: [Fireworks]
+    source: live posting page
+    source_ref: "APPLICATION_LOG.md 2026-11-26 — AI Product Engineer, Nexus"
+    last_verified: 2026-11-26
+    bands:
+      - base_min: 200000
+        base_max: 290000
+        locations: [San Mateo]
+        role_note: "AI Product Engineer, Nexus; hybrid MWF"
+        equity_note: "equity"
+
+  - company: Cerebras
+    source: jobs_agg posted band
+    source_ref: "jobs_agg.json 2026-12-05 — 16 postings with API bands ($136.0K–$280.0K observed); no single company band"
+    last_verified: 2026-12-05
+    basis: observed_envelope
+    bands:
+      - base_min: 136000
+        base_max: 280000
+        locations: []
+        role_note: "observed envelope, not a company-wide band"
+        equity_note: "not captured"
+
+  - company: Zoox
+    source: live posting page
+    source_ref: "APPLICATION_LOG.md 2026-11-27 — Automation Engineer, Compute Software Performance"
+    last_verified: 2026-11-27
+    bands:
+      - base_min: 196000
+        base_max: 242000
+        locations: [Foster City]
+        role_note: "Automation Engineer, Compute Software Performance"
+        equity_note: "not stated"
+
+  - company: Oklo
+    source: live posting page
+    source_ref: "APPLICATION_LOG.md 2026-11-27 — Instrumentation and Controls Engineer; scrape display $152K was the midpoint"
+    last_verified: 2026-11-27
+    bands:
+      - base_min: 115000
+        base_max: 190000
+        locations: [Santa Clara, Remote]
+        role_note: "Instrumentation and Controls Engineer"
+        equity_note: "not stated"
+
+  - company: Relativity Space
+    aliases: [Relativity]
+    source: live posting page
+    source_ref: "APPLICATION_LOG.md 2026-11-27/28 — SWE II Front-End Platforms; Software Systems Integration Engineer II"
+    last_verified: 2026-11-28
+    bands:
+      - base_min: 130000
+        base_max: 196000
+        locations: [Long Beach]
+        role_note: "SWE II / Systems Integration Engineer II; 2+ yrs"
+        equity_note: "not stated"
+
+  - company: Redwood Materials
+    source: jobs_agg posted band
+    source_ref: "jobs_agg.json 2026-12-05 — Power Electronics Controls / Software Validation, Energy Storage (gh 5737875004, 6238341004, 6139226004)"
+    last_verified: 2026-12-05
+    bands:
+      - base_min: 152500
+        base_max: 342500
+        locations: [San Francisco]
+        role_note: "Power Electronics Controls / Software Validation Engineer, Energy Storage"
+        equity_note: "not captured"
+
+  - company: Astera Labs
+    source: live posting page
+    source_ref: "APPLICATION_LOG.md 2026-11-28 — System Validation Engineer, All Levels (AI Fabric Switches)"
+    last_verified: 2026-11-28
+    bands:
+      - base_min: 148500
+        base_max: 255000
+        locations: [San Jose]
+        role_note: "System Validation Engineer, All Levels; ~$201K midpoint"
+        equity_note: "not stated"
+
+  - company: Modal
+    source: jobs_agg posted band
+    source_ref: "APPLICATION_LOG.md 2026-11-26 recorded $250K (NYC); jobs_agg ashby_modal_8de60620 shows posted $200K–$300K ($250K is its midpoint)"
+    last_verified: 2026-12-05
+    bands:
+      - base_min: 200000
+        base_max: 300000
+        locations: [New York]
+        role_note: "Infrastructure Security Engineer"
+        equity_note: "not stated"
+
+  - company: Sierra
+    source: jobs_agg posted band
+    source_ref: "APPLICATION_LOG.md 2026-11-26 recorded $310K; jobs_agg ashby_sierra_201c6046 shows posted $230K–$390K ($310K is its midpoint)"
+    last_verified: 2026-12-05
+    bands:
+      - base_min: 230000
+        base_max: 390000
+        locations: []
+        role_note: "Software Engineer, Security (office not recorded in log)"
+        equity_note: "not stated"
+
+  - company: Notion
+    source: jobs_agg posted band
+    source_ref: "APPLICATION_LOG.md 2026-11-27 recorded $255K (IC4); jobs_agg ashby_notion_e3d8dc06 shows posted $230K–$280K ($255K is its midpoint)"
+    last_verified: 2026-12-05
+    bands:
+      - base_min: 230000
+        base_max: 280000
+        locations: [San Francisco, New York]
+        role_note: "SWE, Infrastructure Security, IC4; SF/NY"
+        equity_note: "not stated"
+
+  - company: Vercel
+    source: live posting page
+    source_ref: "APPLICATION_LOG.md 2026-11-27 — SWE, CDN Content"
+    last_verified: 2026-11-27
+    bands:
+      - base_min: 156800
+        base_max: 235200
+        locations: [Remote, "San Francisco"]
+        role_note: "SWE, CDN Content; 100% telecommuting permitted, hybrid SF"
+        equity_note: "not stated"
+
+  - company: Fluidstack
+    source: live posting page
+    source_ref: "APPLICATION_LOG.md 2026-11-24 — Product Engineer, Data Center Automation"
+    last_verified: 2026-11-24
+    bands:
+      - base_min: 224000
+        base_max: 300000
+        locations: [New York]
+        role_note: "Product Engineer, Data Center Automation; NY on-site"
+        equity_note: "not stated"
+
+  - company: Ramp
+    source: live posting page
+    source_ref: "APPLICATION_LOG.md 2026-11-26 — SWE, Production Engineering"
+    last_verified: 2026-11-26
+    bands:
+      - base_min: 168000
+        base_max: 324500
+        locations: []
+        role_note: "SWE, Production Engineering"
+        equity_note: "equity"
+
+  - company: Cloudflare
+    source: live posting page
+    source_ref: "APPLICATION_LOG.md 2026-11-28 — DCSC Automation Specialist, Infrastructure Operations"
+    last_verified: 2026-11-28
+    bands:
+      - base_min: 136000
+        base_max: 187000
+        locations: [Colorado, CO]
+        role_note: "DCSC Automation Specialist — CO band"
+        equity_note: "not stated"
+
+      - base_min: 150000
+        base_max: 206000
+        locations: [Washington, WA, "Washington, DC"]
+        role_note: "DCSC Automation Specialist — WA-DC band"
+        equity_note: "not stated"
+
+  - company: Skild AI
+    aliases: [Skild]
+    source: live posting page
+    source_ref: "APPLICATION_LOG.md 2026-11-27 — Robotics Application Engineer"
+    last_verified: 2026-11-27
+    bands:
+      - base_min: 100000
+        base_max: 300000
+        locations: [Pittsburgh, San Mateo]
+        role_note: "Robotics Application Engineer; very wide posted band"
+        equity_note: "not stated"
+
+  - company: Pure Storage
+    aliases: [PureStorage, Everpure, "Pure Storage (Everpure)"]
+    source: live posting page
+    source_ref: "APPLICATION_LOG.md 2026-11-28 — Server Test Engineer (company rebranded Everpure)"
+    last_verified: 2026-11-28
+    bands:
+      - base_min: 208800
+        base_max: 255200
+        locations: [Santa Clara]
+        role_note: "Server Test Engineer"
+        equity_note: "not stated"
+
+  - company: Neuralink
+    source: live posting page
+    source_ref: "APPLICATION_LOG.md 2026-11-26 — SWE, BCI Applications"
+    last_verified: 2026-11-26
+    bands:
+      - base_min: 128000
+        base_max: 281000
+        locations: [Austin, Fremont, "South San Francisco"]
+        role_note: "SWE, BCI Applications; junior-to-senior"
+        equity_note: "RSUs"
+
+  - company: Anthropic
+    source: jobs_agg posted band
+    source_ref: "jobs_agg.json 2026-12-05 — 158 postings with API bands; $320K-$405K is the modal SWE band (30 postings), bands run to $850K by level"
+    last_verified: 2026-12-05
+    bands:
+      - base_min: 320000
+        base_max: 405000
+        locations: [San Francisco, New York, Seattle]
+        role_note: "modal SWE band; SWE postings observed $280K–$850K, all roles $95K–$850K"
+        equity_note: "equity not captured"
+
+  - company: SambaNova
+    source: jobs_agg posted band
+    source_ref: "APPLICATION_LOG.md 2026-11-26 recorded $164K; jobs_agg gh_sambanovasystems_6224940004 shows posted $131.2K–$196.8K ($164K is its midpoint)"
+    last_verified: 2026-12-05
+    bands:
+      - base_min: 131200
+        base_max: 196800
+        locations: [Austin, San Jose]
+        role_note: "Cloud Platform Engineer, New Grad"
+        equity_note: "not stated"
+
+  - company: Nscale
+    source: jobs_agg posted band
+    source_ref: "jobs_agg.json 2026-12-05 — SRE posting 130K-200K; company spans 80K-450K by role"
+    last_verified: 2026-12-05
+    bands:
+      - base_min: 130000
+        base_max: 200000
+        locations: [Houston, New York, San Francisco, Seattle]
+        role_note: "Site Reliability Engineer; HPC/GPU Systems 100K-140K, early-career 80K-130K"
+        equity_note: "not captured"
+
+  - company: Figure AI
+    aliases: [Figure]
+    source: live posting page
+    source_ref: "APPLICATION_LOG.md 2026-11-26 — Software Integration Engineer (log says $130K-$250K; brief cited $200K-$400K — recheck live page)"
+    last_verified: 2026-11-26
+    bands:
+      - base_min: 130000
+        base_max: 250000
+        locations: []
+        role_note: "Software Integration Engineer"
+        equity_note: "not stated"
+
+  - company: ClickHouse
+    source: live posting page
+    source_ref: "APPLICATION_LOG.md 2026-11-26 — Full Stack SWE, Postgres"
+    last_verified: 2026-11-26
+    bands:
+      - base_min: 230000
+        base_max: 260000
+        locations: ["US Premium"]
+        role_note: "Full Stack SWE, Postgres — US premium band"
+        equity_note: "equity"
+
+      - base_min: 190000
+        base_max: 220000
+        locations: ["elsewhere"]
+        role_note: "Full Stack SWE, Postgres — non-premium band"
+        equity_note: "equity"
+
+  - company: OpenAI
+    source: live posting page
+    source_ref: "APPLICATION_LOG.md 2026-11-26 — Controls Engineer, BMS & EPMS"
+    last_verified: 2026-11-26
+    bands:
+      - base_min: 177000
+        base_max: 285000
+        locations: [San Francisco]
+        role_note: "Controls Engineer, BMS & EPMS"
+        equity_note: "equity"
+
+  - company: Retell AI
+    aliases: [Retell]
+    source: live posting page
+    source_ref: "APPLICATION_LOG.md 2026-11-27 — Applied AI Engineer, Customer Facing"
+    last_verified: 2026-11-27
+    bands:
+      - base_min: 180000
+        base_max: 300000
+        locations: [San Francisco]
+        role_note: "Applied AI Engineer (Customer Facing)"
+        equity_note: "equity"
+
+  - company: Vast.ai
+    aliases: [Vast]
+    source: live posting page
+    source_ref: "APPLICATION_LOG.md 2026-11-28 — SWE, Security"
+    last_verified: 2026-11-28
+    bands:
+      - base_min: 165000
+        base_max: 260000
+        locations: [Los Angeles, Westwood]
+        role_note: "SWE, Security; on-site Westwood LA"
+        equity_note: "equity + bonus"
+
+  - company: Sunday Robotics
+    source: live posting page
+    source_ref: "APPLICATION_LOG.md 2026-11-28 — Robotics Systems Software Integration Engineer"
+    last_verified: 2026-11-28
+    bands:
+      - base_min: 150000
+        base_max: 300000
+        locations: [Redwood City]
+        role_note: "Robotics Systems Software Integration Engineer; on-site"
+        equity_note: "equity"
+
+  - company: Reflex Robotics
+    source: live posting page
+    source_ref: "APPLICATION_LOG.md 2026-11-28 — Controls Engineer"
+    last_verified: 2026-11-28
+    bands:
+      - base_min: 215000
+        base_max: 300000
+        locations: [New York, San Francisco]
+        role_note: "Controls Engineer"
+        equity_note: "not stated"
+
+  - company: Astranis
+    source: live posting page
+    source_ref: "APPLICATION_LOG.md 2026-12-03 — Hardware/Production Test SWE, Level I/II"
+    last_verified: 2026-12-03
+    bands:
+      - base_min: 105000
+        base_max: 135000
+        locations: [San Francisco]
+        role_note: "Level I — full-time roles (interns are lower)"
+        equity_note: "ISOs"
+
+      - base_min: 125000
+        base_max: 160000
+        locations: [San Francisco]
+        role_note: "Level II — full-time roles (interns are lower)"
+        equity_note: "ISOs"
+
+  - company: Snowflake
+    source: live posting page
+    source_ref: "APPLICATION_LOG.md 2026-11-27 — SWE, Identity & Access Management (band only on live page, not Ashby description)"
+    last_verified: 2026-11-27
+    bands:
+      - base_min: 160000
+        base_max: 230000
+        locations: [Bellevue]
+        role_note: "SWE, Identity & Access Management; Bellevue hybrid"
+        equity_note: "not stated"
+
+  # ---- seed-lane (Work at a Startup) postings, live page verified ----
+
+  - company: Edviro
+    source: live posting page
+    source_ref: "APPLICATION_LOG.md 2026-11-28 — Member of Technical Staff (WAAS 113407)"
+    last_verified: 2026-11-28
+    bands:
+      - base_min: 160000
+        base_max: 260000
+        locations: [San Francisco, Remote]
+        role_note: "Member of Technical Staff; new grads ok"
+        equity_note: "0.50%-2.00% equity"
+
+  - company: Greptile
+    source: live posting page
+    source_ref: "APPLICATION_LOG.md 2026-11-28 — Engineer, Product Engineering (WAAS 109455)"
+    last_verified: 2026-11-28
+    bands:
+      - base_min: 170000
+        base_max: 300000
+        locations: []
+        role_note: "Engineer, Product Engineering; new grads ok"
+        equity_note: "not stated"
+
+  - company: Fieldguide
+    source: live posting page
+    source_ref: "APPLICATION_LOG.md 2026-11-28 — SWE, AgentOps (WAAS 90632)"
+    last_verified: 2026-11-28
+    bands:
+      - base_min: 160000
+        base_max: 310000
+        locations: []
+        role_note: "SWE, AgentOps; 1+ years"
+        equity_note: "not stated"
+
+  - company: Rudus
+    source: live posting page
+    source_ref: "APPLICATION_LOG.md 2026-11-28 — Founding Engineer (WAAS 98125)"
+    last_verified: 2026-11-28
+    bands:
+      - base_min: 140000
+        base_max: 160000
+        locations: []
+        role_note: "Founding Engineer; new grads ok"
+        equity_note: "equity"
+
+  - company: Torus
+    aliases: ["Torus (YC S26)", "YC Torus"]
+    source: live posting page
+    source_ref: "APPLICATION_LOG.md 2026-11-28 — AI Engineer, physical infrastructure (WAAS 105565); YC S26 company, NOT torus.co"
+    last_verified: 2026-11-28
+    bands:
+      - base_min: 150000
+        base_max: 250000
+        locations: []
+        role_note: "AI Engineer (physical infrastructure); 1+ years"
+        equity_note: "not stated"
+
+  - company: AgentPhone
+    source: live posting page
+    source_ref: "APPLICATION_LOG.md 2026-11-28 — Founding Engineer (WAAS 98603)"
+    last_verified: 2026-11-28
+    bands:
+      - base_min: 140000
+        base_max: 250000
+        locations: []
+        role_note: "Founding Engineer; new grads ok"
+        equity_note: "not stated"

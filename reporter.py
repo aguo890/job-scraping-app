@@ -13,6 +13,20 @@ logger = logging.getLogger(__name__)
 BASE_DIR = Path(__file__).resolve().parent
 
 
+def _persistable_jobs(jobs_list: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    from utils.schemas import JobListing
+    persisted = []
+    for job_data in jobs_list:
+        try:
+            job = JobListing.from_dict(job_data)
+            job.sanitize()
+            if job.is_valid():
+                persisted.append(job.to_dict())
+        except Exception as e:
+            logger.warning(f"Skipping malformed job during reporter validation: {e}")
+    return persisted
+
+
 class JobReporter:
     """Generates reports and output files"""
     
@@ -26,22 +40,9 @@ class JobReporter:
         os.makedirs(self.report_dir, exist_ok=True)
     
     def save_jobs_json(self, jobs_list: List[Dict[str, Any]]) -> str:
-        """Save jobs to JSON file atomically after strict validation"""
-        from utils.schemas import JobListing
+        """Atomically persist JobListing canonical fields to jobs_agg.json."""
         output_file = os.path.join(self.output_dir, "jobs_agg.json")
-        
-        # Final pre-save validation/sanitization loop
-        validated_jobs = []
-        for job_data in jobs_list:
-             try:
-                 # Instantiate schema from dict
-                 # Using key mapping if necessary, but here our dicts match the schema
-                 job = JobListing.from_dict(job_data)
-                 job.sanitize()
-                 if job.is_valid():
-                     validated_jobs.append(job.to_dict())
-             except Exception as e:
-                 logger.warning(f"Skipping malformed job during reporter validation: {e}")
+        validated_jobs = _persistable_jobs(jobs_list)
 
         try:
             # Prepare data for JSON serialization

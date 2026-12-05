@@ -7,11 +7,17 @@ root_dir = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(root_dir))
 
 from processor import JobProcessor
+from unittest.mock import patch
 import logging
 
 logging.basicConfig(level=logging.ERROR)
 
 def test_tiered_weights():
+    with patch("processor.match_projects", return_value=[]):
+        _assert_tiered_weights()
+
+
+def _assert_tiered_weights():
     # [AI CONTEXT]: Inject deterministic mock config for fully decoupled testing
     mock_config = {
         "filtering": {"max_years_experience": 5, "strict_mode": False},
@@ -40,26 +46,18 @@ def test_tiered_weights():
     results = processor._evaluate_and_score(test_jobs)
     results_map = {j['id']: j for j in results}
     
-    # Verification
-    # Note: 50 point freshness boost is active if date_posted is missing
-    # We strip the boost for purity in this test comparison
-    
-    def get_base_score(job_id):
-        # Subtract 50 if it was applied automatically for freshness
-        score = results_map[job_id]['score']
-        return score - 50 if score >= 50 else score
+    # Verification: missing date_posted is unknown (no fabricated freshness boost).
+    print(f"Tier 1 (+10) Result: {results_map['tier1_hit']['score']}")
+    print(f"Tier 2 (+20) Result: {results_map['tier2_hit']['score']}")
+    print(f"Tier 3 (+50) Result: {results_map['tier3_hit']['score']}")
+    print(f"Multi Hit (+10 + 50 * 1.6) Result: {results_map['multi_hit']['score']}")
 
-    print(f"Tier 1 (+10) Result: {get_base_score('tier1_hit')}")
-    print(f"Tier 2 (+20) Result: {get_base_score('tier2_hit')}")
-    print(f"Tier 3 (+50) Result: {get_base_score('tier3_hit')}")
-    print(f"Multi Hit (+10 + 50 * 1.6) Result: {get_base_score('multi_hit')}")
+    assert results_map['tier1_hit']['score'] == 10
+    assert results_map['tier2_hit']['score'] == 20
+    assert results_map['tier3_hit']['score'] == 50
 
-    assert get_base_score('tier1_hit') == 10
-    assert get_base_score('tier2_hit') == 20
-    assert get_base_score('tier3_hit') == 50
-    
     # Multi-hit logic: (10 + 50) * 1.6 = 96
-    assert get_base_score('multi_hit') == 96 
+    assert results_map['multi_hit']['score'] == 96
     
     # Verify matched_tiers payload
     assert "PYTHON" in results_map['tier1_hit']['matched_tiers']['tier1']

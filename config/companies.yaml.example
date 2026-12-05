@@ -1923,3 +1923,69 @@ companies:
     source: automated_search
     last_verified: '2026-04-04'
   careers_page: https://formlabs.com/careers
+- name: NVIDIA
+  ats: workday
+  board_url: https://nvidia.wd5.myworkdayjobs.com/NVIDIAExternalCareerSite
+  board_token: nvidia
+  job_board_url: https://nvidia.wd5.myworkdayjobs.com/NVIDIAExternalCareerSite
+  careers_page: https://www.nvidia.com/en-us/about-nvidia/careers/
+  enrichment:
+    status: verified
+    source: workday_cxs_probe
+    last_verified: '2026-12-05'
+- name: Equinix
+  ats: workday
+  board_url: https://equinix.wd1.myworkdayjobs.com/External
+  board_token: equinix
+  job_board_url: https://equinix.wd1.myworkdayjobs.com/External
+  careers_page: https://www.equinix.com/careers
+  enrichment:
+    status: verified
+    source: workday_cxs_probe
+    last_verified: '2026-12-05'
+- name: QTS Data Centers
+  ats: workday
+  board_url: https://qtsdatacenters.wd5.myworkdayjobs.com/QTS
+  board_token: qtsdatacenters
+  job_board_url: https://qtsdatacenters.wd5.myworkdayjobs.com/QTS
+  careers_page: https://careers.qtsdatacenters.com
+  enrichment:
+    status: verified
+    source: workday_cxs_probe
+    last_verified: '2026-12-05'
+- name: Vantage Data Centers
+  ats: workday
+  board_url: https://vantagedc.wd1.myworkdayjobs.com/Vantage
+  board_token: vantagedc
+  job_board_url: https://vantagedc.wd1.myworkdayjobs.com/Vantage
+  careers_page: https://vantage-dc.com/company/careers/
+  enrichment:
+    status: verified
+    source: workday_cxs_probe
+    last_verified: '2026-12-05'
+- name: Schweitzer Engineering Laboratories
+  ats: workday
+  board_url: https://selinc.wd1.myworkdayjobs.com/SEL
+  board_token: selinc
+  job_board_url: https://selinc.wd1.myworkdayjobs.com/SEL
+  careers_page: https://www.selinc.com/careers/
+  enrichment:
+    status: verified
+    source: workday_cxs_probe
+    last_verified: '2026-12-05'
+- name: Genesis
+  ats: ashby
+  board_url: https://jobs.ashbyhq.com/genesis
+  board_token: genesis
+  job_board_url: https://jobs.ashbyhq.com/genesis
+  careers_page: https://jobs.ashbyhq.com/genesis
+  enrichment: '{''status'': ''verified'', ''source'': ''hn_discovery'', ''last_verified'': datetime.date(2026,
+    12, 5)}'
+- name: Kepler
+  ats: lever
+  board_url: https://jobs.lever.co/kepler
+  board_token: kepler
+  job_board_url: https://jobs.lever.co/kepler
+  careers_page: https://jobs.lever.co/kepler
+  enrichment: '{''status'': ''verified'', ''source'': ''hn_discovery'', ''last_verified'': datetime.date(2026,
+    12, 5)}'
