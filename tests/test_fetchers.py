@@ -15,10 +15,12 @@ from fetchers import (
     DATE_POSTED_SOURCE_TRUTHFUL,
     AmazonFetcher,
     AshbyFetcher,
+    EightfoldFetcher,
     GreenhouseFetcher,
     LeverFetcher,
     MicrosoftFetcher,
     OracleFetcher,
+    PhenomFetcher,
     SmartRecruitersFetcher,
     load_ingest_bypass_ids,
     publication_timestamp,
@@ -865,3 +867,298 @@ def test_microsoft_capped_scan_is_partial(_keep_filter):
     assert harvest.listed_ids == ("msft_1970393557115280",)
     assert "sort_by=timestamp" in client.urls[0]
 
+
+
+# ---------------------------------------------------------------------------
+# Phenom People (ABB / Danaher / Trane live schemas, 2026-12-05)
+# ---------------------------------------------------------------------------
+
+PHN_JOB = {
+    "jobSeqNo": "ABB1GLOBALJR00052049EXTERNALENUS",
+    "jobId": "JR00052049",
+    "reqId": "JR00052049",
+    "title": "Controls Engineer",
+    "city": "Memphis",
+    "state": "Tennessee",
+    "country": "United States of America",
+    "postedDate": "2026-11-11T00:00:00.000+0000",
+    "dateCreated": "2026-11-11T22:16:08.570+0000",
+    "category": "Engineering",
+    "multi_location": [],
+    "descriptionTeaser": "Support controls projects across the plant.",
+}
+
+PHN_DETAIL_HTML = (
+    "<html><body>"
+    "<script>var phApp = phApp || {};"
+    'phApp.ddo = {"jobDetail": {"status": 200, "hits": 1, "totalHits": 1, '
+    '"data": {"job": {"title": "Controls Engineer", '
+    '"description": "<p>Own the controls stack.</p>", '
+    '"postedDate": "2026-11-11T00:00:00.000+0000"}}}};'
+    "</script></body></html>"
+)
+
+PHN_BOARD = "https://careers.abb/us/en/search-results"
+
+
+class PhenomWidgetClient:
+    """Network-free Phenom stand-in: POST /widgets pages by from=, GET detail HTML by id."""
+
+    SHAPE = object()
+
+    def __init__(self, pages, details=None):
+        self.pages = pages
+        self.details = details or {}
+        self.posts = []
+        self.detail_urls = []
+
+    async def post_json_result(self, url, body):
+        self.posts.append((url, body))
+        if "/widgets" not in url:
+            return JsonFetchResult(ok=False, status_code=404, error="http_404")
+        idx = (body or {}).get("from", 0) // PhenomFetcher.PAGE_SIZE
+        if idx >= len(self.pages):
+            payload = {"refineSearch": {"data": {"jobs": []}}}
+            return JsonFetchResult(ok=True, status_code=200, payload=payload)
+        page = self.pages[idx]
+        if page is None:
+            return JsonFetchResult(ok=False, status_code=500, error="http_500")
+        if page is self.SHAPE:
+            payload = {"refineSearch": {"data": {}}}
+            return JsonFetchResult(ok=True, status_code=200, payload=payload)
+        payload = {"refineSearch": {"data": {"jobs": page}}}
+        return JsonFetchResult(ok=True, status_code=200, payload=payload)
+
+    async def fetch_text(self, url):
+        self.detail_urls.append(url)
+        seq = url.rstrip("/").rsplit("/", 1)[-1]
+        return self.details.get(seq)
+
+
+@patch("fetchers.job_filter.passes_hard_filters", side_effect=_keep)
+def test_phenom_maps_list_and_detail(_keep_filter):
+    client = PhenomWidgetClient(
+        [[dict(PHN_JOB)]],
+        {PHN_JOB["jobSeqNo"]: PHN_DETAIL_HTML},
+    )
+    fetcher = PhenomFetcher(client)
+    fetcher.DETAIL_BATCH_PAUSE = 0
+    jobs = _run(fetcher.fetch_jobs(PHN_BOARD, "ABB", set()))
+    assert len(jobs) == 1
+    job = jobs[0]
+    assert job["id"] == "phn_abb_ABB1GLOBALJR00052049EXTERNALENUS"
+    assert job["company"] == "ABB"
+    assert job["location"] == "Memphis, Tennessee, United States of America"
+    assert job["url"] == (
+        "https://careers.abb/us/en/job/ABB1GLOBALJR00052049EXTERNALENUS"
+    )
+    assert job["date_posted"] == "2026-11-11T00:00:00+00:00"
+    # processor.py whitelist is frozen this round: nearest existing truthful name.
+    assert job["date_posted_source"] == "posted_date"
+    assert "Own the controls stack." in job["description"]
+    assert "<p>" not in job["description"]
+    assert job["source"] == "phenom"
+    harvest = fetcher.last_harvests["careers.abb"]
+    assert harvest.ok is True
+    assert harvest.outcome == OUTCOME_OK
+    assert harvest.listed_ids == ("phn_abb_ABB1GLOBALJR00052049EXTERNALENUS",)
+
+
+@patch("fetchers.job_filter.passes_hard_filters", side_effect=_keep)
+def test_phenom_cap_exhaustion_is_partial(_keep_filter):
+    jobs_page = [dict(PHN_JOB, jobSeqNo=f"SEQ-{i}") for i in range(4)]
+    client = PhenomWidgetClient([jobs_page, jobs_page])
+    fetcher = PhenomFetcher(client)
+    fetcher.PAGE_SIZE = 4
+    fetcher.MAX_LISTINGS = 4
+    fetcher.DETAIL_BATCH_PAUSE = 0
+    jobs = _run(fetcher.fetch_jobs(PHN_BOARD, "ABB", set()))
+    assert len(jobs) == 4  # rows still ingested; only the harvest is partial
+    harvest = fetcher.last_harvests["careers.abb"]
+    assert harvest.ok is False
+    assert harvest.outcome == OUTCOME_PARTIAL
+    assert len(harvest.listed_ids) == 4
+
+
+@patch("fetchers.job_filter.passes_hard_filters", side_effect=_keep)
+def test_phenom_shape_change_is_not_ok_empty(_keep_filter):
+    client = PhenomWidgetClient([PhenomWidgetClient.SHAPE])
+    fetcher = PhenomFetcher(client)
+    jobs = _run(fetcher.fetch_jobs(PHN_BOARD, "ABB", set()))
+    assert jobs == []
+    harvest = fetcher.last_harvests["careers.abb"]
+    assert harvest.ok is False
+    assert harvest.outcome in (OUTCOME_FAILED, OUTCOME_PARTIAL)
+    assert harvest.listed_ids == ()
+
+
+@patch("fetchers.job_filter.passes_hard_filters", side_effect=_keep)
+def test_phenom_idless_rows_skipped_pre_gate(_keep_filter):
+    bad = dict(PHN_JOB)
+    bad.pop("jobSeqNo")
+    client = PhenomWidgetClient(
+        [[dict(PHN_JOB), bad]],
+        {PHN_JOB["jobSeqNo"]: PHN_DETAIL_HTML},
+    )
+    fetcher = PhenomFetcher(client)
+    fetcher.DETAIL_BATCH_PAUSE = 0
+    jobs = _run(fetcher.fetch_jobs(PHN_BOARD, "ABB", set()))
+    assert [j["id"] for j in jobs] == ["phn_abb_ABB1GLOBALJR00052049EXTERNALENUS"]
+    harvest = fetcher.last_harvests["careers.abb"]
+    assert harvest.ok is False  # id-less row keeps the harvest partial
+    assert harvest.outcome == OUTCOME_PARTIAL
+
+
+@patch("fetchers.job_filter.passes_hard_filters", side_effect=_keep)
+def test_phenom_detail_falls_back_to_teaser(_keep_filter):
+    client = PhenomWidgetClient([[dict(PHN_JOB)]], {})
+    fetcher = PhenomFetcher(client)
+    fetcher.DETAIL_BATCH_PAUSE = 0
+    jobs = _run(fetcher.fetch_jobs(PHN_BOARD, "ABB", set()))
+    assert len(jobs) == 1
+    assert jobs[0]["description"] == "Support controls projects across the plant."
+
+
+def test_phenom_rejects_bad_board_url():
+    jobs = _run(PhenomFetcher(PhenomWidgetClient([])).fetch_jobs("not-a-url", "ABB", set()))
+    assert jobs == []
+
+
+# ---------------------------------------------------------------------------
+# Eightfold PCSX (Eaton live schema, 2026-12-05 — same platform as Microsoft)
+# ---------------------------------------------------------------------------
+
+EIGHTFOLD_POSITION = {
+    "id": 687240526329,
+    "displayJobId": "78677",
+    "name": "Regional Industrial Engineer - OpEx",
+    "locations": ["Westampton Township, New Jersey, USA, 08060"],
+    "standardizedLocations": ["EASTAMPTN TWP, NJ, US"],
+    "postedTs": 1796421337,
+    "department": "Operations Excellence",
+    "workLocationOption": "onsite",
+    "positionUrl": "/careers/job/687240526329",
+}
+
+EIGHTFOLD_DETAIL = {
+    "id": 687240526329,
+    "name": "Regional Industrial Engineer - OpEx",
+    "jobDescription": "<b>Role</b><br><p>Drive OpEx across plants.</p>",
+    "postedTs": 1796421337,
+    "publicUrl": "https://eaton.eightfold.ai/careers/job/687240526329",
+    "locations": ["Westampton Township, New Jersey, USA, 08060"],
+}
+
+EIGHTFOLD_BOARD = "https://eaton.eightfold.ai/careers"
+
+
+@patch("fetchers.job_filter.passes_hard_filters", side_effect=_keep)
+def test_eightfold_maps_search_and_detail(_keep_filter):
+    client = RouteClient(
+        [
+            ("position_details", {"status": 200, "data": EIGHTFOLD_DETAIL}),
+            (
+                "pcsx/search",
+                {"status": 200, "data": {"count": 1, "positions": [EIGHTFOLD_POSITION]}},
+            ),
+        ]
+    )
+    fetcher = EightfoldFetcher(client)
+    fetcher.SEARCH_PAUSE = 0
+    fetcher.DETAIL_BATCH_PAUSE = 0
+    jobs = _run(fetcher.fetch_jobs(EIGHTFOLD_BOARD, "Eaton", set(), "eaton.com"))
+    assert len(jobs) == 1
+    job = jobs[0]
+    assert job["id"] == "8f_eaton_687240526329"
+    assert job["location"] == "Westampton Township, New Jersey, USA, 08060"
+    assert job["url"] == "https://eaton.eightfold.ai/careers/job/687240526329"
+    assert job["date_posted_source"] == "postedTs"
+    got = datetime.fromisoformat(job["date_posted"])
+    assert got == datetime.fromtimestamp(1796421337, tz=timezone.utc)
+    assert "Drive OpEx across plants." in job["description"]
+    assert job["source"] == "eightfold"
+    harvest = fetcher.last_harvests["eaton.eightfold.ai"]
+    assert harvest.ok is True
+    assert harvest.outcome == OUTCOME_OK
+    assert harvest.listed_ids == ("8f_eaton_687240526329",)
+
+
+@patch("fetchers.job_filter.passes_hard_filters", side_effect=_keep)
+def test_eightfold_capped_scan_is_partial(_keep_filter):
+    client = RouteClient(
+        [
+            ("position_details", {"status": 200, "data": EIGHTFOLD_DETAIL}),
+            (
+                "pcsx/search",
+                {"status": 200, "data": {"count": 1193, "positions": [EIGHTFOLD_POSITION]}},
+            ),
+        ]
+    )
+    fetcher = EightfoldFetcher(client)
+    fetcher.MAX_LISTINGS = 10
+    fetcher.SEARCH_PAUSE = 0
+    fetcher.DETAIL_BATCH_PAUSE = 0
+    jobs = _run(fetcher.fetch_jobs(EIGHTFOLD_BOARD, "Eaton", set(), "eaton.com"))
+    assert len(jobs) == 1
+    harvest = fetcher.last_harvests["eaton.eightfold.ai"]
+    assert harvest.ok is False
+    assert harvest.outcome == OUTCOME_PARTIAL
+    assert harvest.listed_ids == ("8f_eaton_687240526329",)
+    assert "sort_by=timestamp" in client.urls[0]
+    assert "domain=eaton.com" in client.urls[0]
+
+
+@patch("fetchers.job_filter.passes_hard_filters", side_effect=_keep)
+def test_eightfold_idless_rows_skipped_pre_gate(_keep_filter):
+    bad = dict(EIGHTFOLD_POSITION)
+    bad.pop("id")
+    client = RouteClient(
+        [
+            ("position_details", {"status": 200, "data": EIGHTFOLD_DETAIL}),
+            (
+                "pcsx/search",
+                {"status": 200, "data": {"count": 2, "positions": [dict(EIGHTFOLD_POSITION), bad]}},
+            ),
+        ]
+    )
+    fetcher = EightfoldFetcher(client)
+    fetcher.SEARCH_PAUSE = 0
+    fetcher.DETAIL_BATCH_PAUSE = 0
+    jobs = _run(fetcher.fetch_jobs(EIGHTFOLD_BOARD, "Eaton", set(), "eaton.com"))
+    assert [j["id"] for j in jobs] == ["8f_eaton_687240526329"]
+    harvest = fetcher.last_harvests["eaton.eightfold.ai"]
+    assert harvest.ok is False
+    assert harvest.outcome == OUTCOME_PARTIAL
+
+
+@patch("fetchers.job_filter.passes_hard_filters", side_effect=_keep)
+def test_phenom_detail_location_objects_do_not_leak(_keep_filter):
+    job = dict(PHN_JOB)
+    detail_job = {
+        "title": "Controls Engineer",
+        # A '};' sequence inside a JD string must not truncate the blob.
+        "description": "<p>Own the controls stack; tune a(); then ship.</p>",
+        "multi_location": [
+            {
+                "cityState": "Memphis, Tennessee",
+                "country": "United States of America",
+                "city": "Memphis",
+            }
+        ],
+    }
+    import json as _json
+
+    html = (
+        "<html><script>var phApp = {};"
+        'phApp.ddo = {"jobDetail": {"status": 200, "data": {"job": '
+        + _json.dumps(detail_job)
+        + '}}}, "otherDdo": {"a": 1}};</script></html>'
+    )
+    client = PhenomWidgetClient([[job]], {job["jobSeqNo"]: html})
+    fetcher = PhenomFetcher(client)
+    fetcher.DETAIL_BATCH_PAUSE = 0
+    jobs = _run(fetcher.fetch_jobs(PHN_BOARD, "ABB", set()))
+    assert len(jobs) == 1
+    assert jobs[0]["location"] == "Memphis, Tennessee"
+    assert "{" not in jobs[0]["location"]
+    assert "Own the controls stack" in jobs[0]["description"]

@@ -4,7 +4,8 @@ date_posted: UTC ISO-8601 or None (never now, never updated_at).
 date_posted_source: DATE_POSTED_SOURCE_TRUTHFUL or None.
 GH: first_published|created_at. Ashby: publishedAt|publishedDate|createdAt. Lever: createdAt.
 Workday: startDate|postedOn. SmartRecruiters: releasedDate. Oracle: ExternalPostedStartDate|PostedDate.
-Amazon: posted_date. Microsoft: postedTs.
+Amazon: posted_date. Microsoft/Eightfold: postedTs. Phenom: postedDate (added to
+processor.TRUTHFUL_DATE_SOURCES 2026-12-05; the interim 'posted_date' relabel is gone).
 url: identity-preserving (GH job-boards host + id).
 """
 from __future__ import annotations
@@ -1686,6 +1687,572 @@ class MicrosoftFetcher:
         )
 
 
+def _portal_tenant(host: str) -> str:
+    """Tenant label from a portal host: skip generic portal subdomains.
+
+    careers.abb -> abb; jobs.danaher.com -> danaher;
+    eaton.eightfold.ai -> eaton; apply.careers.microsoft.com -> microsoft.
+    """
+    parts = [p for p in str(host or "").split(".") if p]
+    generic = {"careers", "career", "jobs", "job", "apply"}
+    for part in parts:
+        if part.lower() not in generic:
+            return part
+    return parts[0] if parts else ""
+
+
+def _extract_ddo_job(text: str) -> Optional[dict]:
+    """Parse the phApp.ddo job blob from a Phenom detail page.
+
+    The blob is one large JSON object (jobDetail + sibling DDOs); a regex to
+    the first '};' truncates it whenever a nested string contains that
+    sequence, so match braces with string/escape awareness instead.
+    """
+    anchor = text.find("phApp.ddo")
+    if anchor < 0:
+        return None
+    start = text.find("{", anchor)
+    if start < 0:
+        return None
+    depth = 0
+    in_str = False
+    esc = False
+    for pos in range(start, len(text)):
+        char = text[pos]
+        if in_str:
+            if esc:
+                esc = False
+            elif char == "\\":
+                esc = True
+            elif char == '"':
+                in_str = False
+            continue
+        if char == '"':
+            in_str = True
+        elif char == "{":
+            depth += 1
+        elif char == "}":
+            depth -= 1
+            if depth == 0:
+                try:
+                    ddo = json.loads(text[start : pos + 1])
+                except (json.JSONDecodeError, ValueError):
+                    return None
+                detail = (ddo.get("jobDetail") or {}).get("data") or {}
+                job = detail.get("job")
+                return job if isinstance(job, dict) else None
+    return None
+
+
+def _phenom_location(job: dict[str, Any]) -> str:
+    multi = job.get("multi_location")
+    if isinstance(multi, list):
+        parts = []
+        for item in multi:
+            if isinstance(item, dict):
+                # Detail embeds carry location objects, not strings.
+                text = str(
+                    item.get("cityStateCountry")
+                    or item.get("cityState")
+                    or ", ".join(
+                        p
+                        for p in (
+                            item.get("city"),
+                            item.get("state"),
+                            item.get("country"),
+                        )
+                        if str(p or "").strip()
+                    )
+                ).strip()
+            else:
+                text = str(item or "").strip()
+            if text:
+                parts.append(text)
+        if parts:
+            return "; ".join(parts)
+    return _location_with_country(
+        [job.get("city"), job.get("state"), job.get("country")]
+    )
+
+
+class PhenomFetcher:
+    """Async Fetcher for Phenom People career portals (ABB, Danaher, Trane).
+
+    board_url format: https://{portal}/{country}/{lang}/search-results
+      e.g. https://careers.abb/us/en/search-results (lang en_us, country us)
+           https://jobs.danaher.com/global/en/search-results (en_global, global)
+
+    list:   POST {origin}/widgets
+              {"lang": lang, "deviceType": "desktop", "country": country,
+               "pageName": "search-results", "ddoKey": "refineSearch",
+               "sortBy": "", "subsearch": "", "from": n, "jobs": true,
+               "counts": true, "all_fields": [...], "keywords": "",
+               "size": 50}
+            -> {"refineSearch": {"data": {"jobs": [{jobSeqNo, title, city,
+                state, country, postedDate (ISO), descriptionTeaser, ...}],
+                "aggregations": [{field: "country", value: {...}}]}}}
+            (no totalHits field; the search page embeds the total in
+            eagerLoadRefineSearch. The widgets query is portal-scoped, not
+            country-filtered — non-US rows are dropped by the title/geo gate)
+    detail: GET {origin}{locale_path}/job/{jobSeqNo} (HTML)
+            -> embedded phApp.ddo = {"jobDetail": {"data": {"job":
+               {"description": html, ...}}}} (full JD; falls back to the
+               list teaser when the embed is absent)
+
+    Titles/locations are hard-gate filtered BEFORE detail calls
+    (MAX_DETAILS cap, concurrency 3 + 0.5s pause). The full list enumeration
+    feeds listed_ids even when a posting is filtered out, so source_active
+    reconciliation stays truthful. Ids: phn_{tenant}_{jobSeqNo}.
+    """
+
+    PAGE_SIZE = 50
+    # The widgets query is portal-scoped, not country-filtered (ABB 2086 /
+    # Danaher 1510 / Trane 1303 global rows); enumerate it whole. Non-US rows
+    # are dropped by the title/geo gate, but the full enumeration still feeds
+    # listed_ids so liveness stays truthful. A scan past the cap is partial.
+    MAX_LISTINGS = 2500
+    MAX_DETAILS = 40  # detail calls per board per run
+    DETAIL_CONCURRENCY = 3
+    DETAIL_BATCH_PAUSE = 0.5
+
+    def __init__(self, client: SafeSession):
+        self.client = client
+        self.last_harvests: Dict[str, BoardHarvest] = {}
+
+    @staticmethod
+    def _parse_board_url(
+        board_url: str,
+    ) -> Optional[tuple[str, str, str, str, str, str]]:
+        """('https://careers.abb/us/en/search-results') -> (origin, host, tenant, lang, country, locale_path)."""
+        try:
+            parsed = urlparse(str(board_url or "").strip().rstrip("/"))
+            if not parsed.netloc:
+                return None
+            tenant = _portal_tenant(parsed.netloc)
+            if not tenant:
+                return None
+            origin = f"{parsed.scheme or 'https'}://{parsed.netloc}"
+            segs = [s for s in parsed.path.split("/") if s]
+            if len(segs) >= 2:
+                country, lang_seg = segs[0], segs[1]
+                return (
+                    origin,
+                    parsed.netloc,
+                    tenant,
+                    f"{lang_seg}_{country}",
+                    country,
+                    f"/{country}/{lang_seg}",
+                )
+            return origin, parsed.netloc, tenant, "en_us", "us", ""
+        except Exception:
+            return None
+
+    async def _list_page(
+        self, origin: str, lang: str, country: str, offset: int
+    ) -> tuple[Optional[list], Optional[int]]:
+        url = f"{origin}/widgets"
+        body = {
+            "lang": lang,
+            "deviceType": "desktop",
+            "country": country,
+            "pageName": "search-results",
+            "ddoKey": "refineSearch",
+            "sortBy": "",
+            "subsearch": "",
+            "from": offset,
+            "jobs": True,
+            "counts": True,
+            "all_fields": ["category", "country", "state", "city"],
+            "keywords": "",
+            "size": self.PAGE_SIZE,
+        }
+        result = await self.client.post_json_result(url, body)
+        if result.ok is not True:
+            return None, result.status_code
+        payload = result.payload if isinstance(result.payload, dict) else {}
+        refine = payload.get("refineSearch")
+        data = refine.get("data") if isinstance(refine, dict) else None
+        jobs = (data or {}).get("jobs")
+        if not isinstance(jobs, list):
+            # Shape change (wrapper missing/renamed): never an OK-empty harvest.
+            return None, result.status_code
+        return jobs, result.status_code
+
+    async def _detail(
+        self, origin: str, locale_path: str, job_seq_no: Any
+    ) -> Optional[dict]:
+        url = f"{origin}{locale_path}/job/{job_seq_no}"
+        try:
+            text = await self.client.fetch_text(url)
+        except Exception:
+            return None
+        if not text:
+            return None
+        return _extract_ddo_job(text)
+
+    async def fetch_jobs(
+        self, board_url: str, company_name: str, applied_ids: set
+    ) -> List[Dict[str, Any]]:
+        """Fetch jobs from a Phenom People career portal asynchronously"""
+        parsed = self._parse_board_url(board_url)
+        if not parsed:
+            logger.error(f"Invalid Phenom board_url for {company_name}: {board_url}")
+            return []
+        origin, host, tenant, lang, country, locale_path = parsed
+        prefix = f"phn_{tenant}_"
+
+        all_postings: list = []
+        status = None
+        outcome = OUTCOME_OK
+        offset = 0
+        while offset < self.MAX_LISTINGS:
+            jobs, page_status = await self._list_page(origin, lang, country, offset)
+            if jobs is None:
+                if status is None:
+                    status = page_status
+                outcome = OUTCOME_FAILED if not all_postings else OUTCOME_PARTIAL
+                break
+            if status is None:
+                status = page_status
+            if not jobs:
+                break
+            all_postings.extend(j for j in jobs if isinstance(j, dict))
+            if len(jobs) < self.PAGE_SIZE:
+                # Short page: enumeration is complete.
+                break
+            offset += self.PAGE_SIZE
+        else:
+            outcome = OUTCOME_PARTIAL
+        if not all_postings and outcome != OUTCOME_OK:
+            self.last_harvests[host] = _board_harvest(
+                prefix, (), outcome, status, 0
+            )
+            logger.warning(f"No Phenom payload for {company_name}")
+            return []
+
+        gated: list = []
+        for job in all_postings:
+            if job.get("jobSeqNo") in (None, ""):
+                # Id-less rows cannot reconcile: skip the listing, keep the
+                # harvest partial via _raw_listed_ids below.
+                continue
+            title = str(job.get("title") or "").strip()
+            location = _phenom_location(job)
+            job_id = f"{prefix}{job.get('jobSeqNo')}"
+            date_posted, _ = publication_from_fields(job, "postedDate")
+            gate = {
+                "title": title,
+                "location": location,
+                "date_posted": date_posted,
+                "is_active": True,
+            }
+            if not _should_ingest(job_id, gate, applied_ids):
+                continue
+            gated.append(job)
+        gated = gated[: self.MAX_DETAILS]
+
+        details = await _detail_batch(
+            gated,
+            lambda job: self._detail(origin, locale_path, job.get("jobSeqNo")),
+            self.DETAIL_CONCURRENCY,
+            self.DETAIL_BATCH_PAUSE,
+        )
+        normalized_jobs = []
+        for job, info in zip(gated, details):
+            listing = self._map_job(job, info, tenant, origin, locale_path, company_name)
+            if listing:
+                normalized_jobs.append(listing)
+
+        listed_ids, list_outcome = _raw_listed_ids(
+            all_postings,
+            prefix,
+            lambda p: str(p.get("jobSeqNo") or "") or None,
+            _always_live,
+        )
+        if outcome == OUTCOME_OK:
+            outcome = list_outcome
+        self.last_harvests[host] = _board_harvest(
+            prefix, listed_ids, outcome, status, len(normalized_jobs)
+        )
+        logger.info(
+            f"Qualified {len(normalized_jobs)} jobs from Phenom for {company_name} "
+            f"({len(all_postings)} listed, {len(gated)} gated)"
+        )
+        return normalized_jobs
+
+    def _map_job(
+        self,
+        job: dict[str, Any],
+        info: Optional[dict],
+        tenant: str,
+        origin: str,
+        locale_path: str,
+        company_name: str,
+    ) -> Optional[dict[str, Any]]:
+        seq_no = str(job.get("jobSeqNo") or "").strip()
+        if not seq_no:
+            return None
+        job_id = f"phn_{tenant}_{seq_no}"
+        title = str((info or {}).get("title") or job.get("title") or "").strip()
+        location = _phenom_location(job)
+        if isinstance(info, dict):
+            detail_location = _phenom_location(info)
+            if detail_location:
+                location = detail_location
+        date_posted, _ = publication_from_fields(job, "postedDate")
+        if not date_posted and isinstance(info, dict):
+            date_posted, _ = publication_from_fields(info, "postedDate")
+        # TRUTHFUL_DATE_SOURCES now includes 'postedDate' (2026-12-05 handoff
+        # completed): the real publication instant keeps its own name.
+        date_source = "postedDate" if date_posted else None
+        description = _plain_description(
+            (info or {}).get("description"), job.get("descriptionTeaser")
+        )
+        return _listing_dict(
+            {
+                "id": job_id,
+                "title": title,
+                "company": company_name,
+                "location": location,
+                "url": f"{origin}{locale_path}/job/{seq_no}",
+                "description": description,
+                "date_posted": date_posted,
+                "source": "phenom",
+                "raw_data": {
+                    "jobSeqNo": seq_no,
+                    "jobId": job.get("jobId"),
+                    "reqId": job.get("reqId"),
+                    "category": job.get("category"),
+                    "postedDate": job.get("postedDate"),
+                    "dateCreated": job.get("dateCreated"),
+                    "multi_location": job.get("multi_location"),
+                },
+            },
+            extras={"date_posted_source": date_source},
+        )
+
+
+class EightfoldFetcher:
+    """Async Fetcher for Eightfold PCSX career portals (Eaton; same platform
+    family as Microsoft careers, which keeps its own MicrosoftFetcher).
+
+    board_url format: https://{tenant}.eightfold.ai/careers (or apply.{tenant}.com)
+      e.g. https://eaton.eightfold.ai/careers (domain eaton.com)
+
+    search: GET {origin}/api/pcsx/search
+                ?domain={domain}&query=&location=United States&start=n&num=10
+                &sort_by=timestamp
+            -> {"data": {"count": n, "positions": [{id, name, locations,
+                postedTs (epoch s), positionUrl, ...}]}}
+            (page size is fixed at 10 regardless of num)
+    detail: GET {origin}/api/pcsx/position_details
+                ?position_id={id}&domain={domain}&hl=en
+            -> {"data": {jobDescription, postedTs, publicUrl, ...}}
+
+    Only the newest MAX_LISTINGS US postings are scanned, so the harvest is
+    recorded as PARTIAL when the board holds more: absence from the recent
+    slice must never close a row. Ids: 8f_{tenant}_{id}.
+    """
+
+    PAGE_SIZE = 10
+    MAX_LISTINGS = 300
+    SEARCH_PAUSE = 0.5
+    MAX_DETAILS = 40
+    DETAIL_CONCURRENCY = 3
+    DETAIL_BATCH_PAUSE = 0.5
+
+    def __init__(self, client: SafeSession):
+        self.client = client
+        self.last_harvests: Dict[str, BoardHarvest] = {}
+
+    @staticmethod
+    def _parse_board_url(
+        board_url: str,
+    ) -> Optional[tuple[str, str, str]]:
+        """('https://eaton.eightfold.ai/careers') -> (origin, host, tenant)."""
+        try:
+            parsed = urlparse(str(board_url or "").strip().rstrip("/"))
+            host = parsed.netloc
+            if not host:
+                return None
+            tenant = _portal_tenant(host)
+            if not tenant:
+                return None
+            return f"{parsed.scheme or 'https'}://{host}", host, tenant
+        except Exception:
+            return None
+
+    async def _search(
+        self, origin: str, domain: str, start: int
+    ) -> tuple[Optional[list], Optional[int], Optional[int]]:
+        url = f"{origin}/api/pcsx/search?{urlencode({'domain': domain, 'query': '', 'location': 'United States', 'start': start, 'num': self.PAGE_SIZE, 'sort_by': 'timestamp'})}"
+        result = await self.client.fetch_json_result(url)
+        if result.ok is not True:
+            return None, None, result.status_code
+        payload = result.payload if isinstance(result.payload, dict) else {}
+        data = payload.get("data") or {}
+        positions = data.get("positions")
+        if not isinstance(positions, list):
+            return None, None, result.status_code
+        return positions, data.get("count"), result.status_code
+
+    async def _detail(
+        self, origin: str, domain: str, position_id: Any
+    ) -> Optional[dict]:
+        url = f"{origin}/api/pcsx/position_details?{urlencode({'position_id': position_id, 'domain': domain, 'hl': 'en'})}"
+        payload, outcome, _ = await fetch_board(self.client, url)
+        if outcome != OUTCOME_OK or not isinstance(payload, dict):
+            return None
+        data = payload.get("data")
+        return data if isinstance(data, dict) else None
+
+    async def fetch_jobs(
+        self,
+        board_url: str,
+        company_name: str,
+        applied_ids: set,
+        domain: Optional[str] = None,
+    ) -> List[Dict[str, Any]]:
+        """Fetch jobs from an Eightfold PCSX career portal asynchronously"""
+        parsed = self._parse_board_url(board_url)
+        if not parsed:
+            logger.error(f"Invalid Eightfold board_url for {company_name}: {board_url}")
+            return []
+        origin, host, tenant = parsed
+        # The PCSX API is keyed by the employer's mail domain; default to
+        # {tenant}.com (verified for Eaton) unless the company row overrides.
+        api_domain = (domain or f"{tenant}.com").strip() or f"{tenant}.com"
+        prefix = f"8f_{tenant}_"
+
+        positions: list = []
+        total = None
+        status = None
+        outcome = OUTCOME_OK
+        start = 0
+        while start < self.MAX_LISTINGS:
+            page, page_total, page_status = await self._search(origin, api_domain, start)
+            if page is None:
+                if status is None:
+                    status = page_status
+                outcome = OUTCOME_FAILED if not positions else OUTCOME_PARTIAL
+                break
+            if status is None:
+                status = page_status
+            if total is None:
+                total = page_total
+            if not page:
+                break
+            positions.extend(p for p in page if isinstance(p, dict))
+            start += self.PAGE_SIZE
+            if total is not None and len(positions) >= int(total):
+                break
+            await asyncio.sleep(self.SEARCH_PAUSE)
+        else:
+            outcome = OUTCOME_PARTIAL
+        if not positions and outcome != OUTCOME_OK:
+            self.last_harvests[host] = _board_harvest(
+                prefix, (), outcome, status, 0
+            )
+            logger.warning(f"No Eightfold payload for {company_name}")
+            return []
+        if outcome == OUTCOME_OK and total is not None and len(positions) < int(total):
+            outcome = OUTCOME_PARTIAL
+
+        gated: list = []
+        for position in positions:
+            if position.get("id") in (None, ""):
+                # Id-less rows cannot reconcile: skip the listing, keep the
+                # harvest partial via _raw_listed_ids below.
+                continue
+            position["_job_id"] = f"{prefix}{position.get('id')}"
+            title = str(position.get("name") or "").strip()
+            location = "; ".join(
+                str(loc).strip() for loc in (position.get("locations") or []) if str(loc).strip()
+            )
+            date_posted, _ = publication_from_fields(position, "postedTs")
+            gate = {
+                "title": title,
+                "location": location,
+                "date_posted": date_posted,
+                "is_active": True,
+            }
+            if not _should_ingest(position["_job_id"], gate, applied_ids):
+                continue
+            gated.append(position)
+        gated = gated[: self.MAX_DETAILS]
+
+        details = await _detail_batch(
+            gated,
+            lambda position: self._detail(origin, api_domain, position.get("id")),
+            self.DETAIL_CONCURRENCY,
+            self.DETAIL_BATCH_PAUSE,
+        )
+        normalized_jobs = []
+        for position, info in zip(gated, details):
+            listing = self._map_job(position, info, tenant, origin, company_name)
+            if listing:
+                normalized_jobs.append(listing)
+
+        listed_ids, list_outcome = _raw_listed_ids(
+            positions, prefix, lambda p: p.get("id"), _always_live
+        )
+        if outcome == OUTCOME_OK:
+            outcome = list_outcome
+        self.last_harvests[host] = _board_harvest(
+            prefix, listed_ids, outcome, status, len(normalized_jobs)
+        )
+        logger.info(
+            f"Qualified {len(normalized_jobs)} jobs from Eightfold for {company_name} "
+            f"({len(positions)} listed, {len(gated)} gated, total={total})"
+        )
+        return normalized_jobs
+
+    def _map_job(
+        self,
+        position: dict[str, Any],
+        info: Optional[dict],
+        tenant: str,
+        origin: str,
+        company_name: str,
+    ) -> Optional[dict[str, Any]]:
+        job_id = position.get("_job_id")
+        if not job_id:
+            return None
+        title = str((info or {}).get("name") or position.get("name") or "").strip()
+        locations = (info or {}).get("locations") or position.get("locations") or []
+        location = "; ".join(str(loc).strip() for loc in locations if str(loc).strip())
+        date_posted, date_source = publication_from_fields(
+            info or {}, "postedTs"
+        )
+        if not date_posted:
+            date_posted, date_source = publication_from_fields(position, "postedTs")
+        url = str(
+            (info or {}).get("publicUrl")
+            or position.get("publicUrl")
+            or f"{origin}/careers/job/{position.get('id')}"
+        ).strip()
+        return _listing_dict(
+            {
+                "id": job_id,
+                "title": title,
+                "company": company_name,
+                "location": location,
+                "url": url,
+                "description": _plain_description((info or {}).get("jobDescription")),
+                "date_posted": date_posted,
+                "source": "eightfold",
+                "raw_data": {
+                    "id": position.get("id"),
+                    "displayJobId": position.get("displayJobId"),
+                    "department": position.get("department"),
+                    "workLocationOption": position.get("workLocationOption"),
+                    "standardizedLocations": position.get("standardizedLocations"),
+                },
+            },
+            extras={"date_posted_source": date_source},
+        )
+
+
 def load_ingest_bypass_ids(data_dir: Optional[Path] = None) -> set[str]:
     """Union tracking-protected ids with legacy applied_jobs.json ids."""
     folder = data_dir or (BASE_DIR / "data")
@@ -1773,6 +2340,8 @@ class JobFetcherManager:
             oracle = OracleFetcher(safe_client)
             amazon = AmazonFetcher(safe_client)
             microsoft = MicrosoftFetcher(safe_client)
+            phenom = PhenomFetcher(safe_client)
+            eightfold = EightfoldFetcher(safe_client)
 
             tasks = []
             for company in companies_config:
@@ -1780,6 +2349,7 @@ class JobFetcherManager:
                     company,
                     greenhouse, lever, ashby, workday,
                     smartrecruiters, oracle, amazon, microsoft,
+                    phenom, eightfold,
                     bypass_ids
                 ))
 
@@ -1788,7 +2358,8 @@ class JobFetcherManager:
             results = await asyncio.gather(*tasks, return_exceptions=True)
             self.harvest_results = _harvests_from_fetchers(
                 greenhouse, lever, ashby, workday,
-                smartrecruiters, oracle, amazon, microsoft
+                smartrecruiters, oracle, amazon, microsoft,
+                phenom, eightfold
             )
 
             # Flatten results
@@ -1802,7 +2373,7 @@ class JobFetcherManager:
             logger.info(f"Total jobs qualified (passed Hard Filters): {len(all_jobs)}")
             return all_jobs
 
-    async def _bounded_fetch(self, company: Dict[str, Any], gh, lev, ash, wdy, sr, ora, amz, msft, applied_ids: set) -> List[Dict[str, Any]]:
+    async def _bounded_fetch(self, company: Dict[str, Any], gh, lev, ash, wdy, sr, ora, amz, msft, phn, ef8, applied_ids: set) -> List[Dict[str, Any]]:
         """
         Acquires a semaphore lock before making the network request.
         """
@@ -1863,6 +2434,25 @@ class JobFetcherManager:
                     scraping_url = company.get('board_url', company.get('url'))
                     if scraping_url:
                         results = await msft.fetch_jobs(scraping_url, company_name, applied_ids)
+                    else:
+                        results = []
+
+                elif ats_type == 'phenom':
+                    # board_url: https://{portal}/{country}/{lang}/search-results
+                    scraping_url = company.get('board_url', company.get('url'))
+                    if scraping_url:
+                        results = await phn.fetch_jobs(scraping_url, company_name, applied_ids)
+                    else:
+                        results = []
+
+                elif ats_type == 'eightfold':
+                    # board_url: https://{tenant}.eightfold.ai/careers (or apply.{tenant}.com)
+                    scraping_url = company.get('board_url', company.get('url'))
+                    if scraping_url:
+                        results = await ef8.fetch_jobs(
+                            scraping_url, company_name, applied_ids,
+                            company.get('domain'),
+                        )
                     else:
                         results = []
 

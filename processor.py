@@ -68,6 +68,8 @@ TRUTHFUL_DATE_SOURCES = frozenset({
     'PostedDate',
     # Microsoft Eightfold PCSX search/detail (2026-12-05)
     'postedTs',
+    # Phenom portals: real publication instant (2026-12-05, platforms handoff)
+    'postedDate',
 })
 PROTECTED_STATUSES = frozenset({
     'Applied',
