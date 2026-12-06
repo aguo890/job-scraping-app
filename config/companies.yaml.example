@@ -1989,3 +1989,75 @@ companies:
   careers_page: https://jobs.lever.co/kepler
   enrichment: '{''status'': ''verified'', ''source'': ''hn_discovery'', ''last_verified'': datetime.date(2026,
     12, 5)}'
+- name: GE Vernova
+  ats: workday
+  board_url: https://gevernova.wd5.myworkdayjobs.com/Vernova_ExternalSite
+  board_token: gevernova
+  job_board_url: https://gevernova.wd5.myworkdayjobs.com/Vernova_ExternalSite
+  careers_page: https://www.gevernova.com/careers
+  enrichment: '{''status'': ''verified'', ''source'': ''workday_cxs_probe'', ''last_verified'':
+    ''2026-12-05''}'
+- name: Rockwell Automation
+  ats: workday
+  board_url: https://rockwellautomation.wd1.myworkdayjobs.com/External_Rockwell_Automation
+  board_token: rockwellautomation
+  job_board_url: https://rockwellautomation.wd1.myworkdayjobs.com/External_Rockwell_Automation
+  careers_page: https://www.rockwellautomation.com/en-us/careers.html
+  enrichment: '{''status'': ''verified'', ''source'': ''workday_cxs_probe'', ''last_verified'':
+    ''2026-12-05''}'
+- name: Johnson Controls
+  ats: workday
+  board_url: https://jci.wd5.myworkdayjobs.com/JCI
+  board_token: jci
+  job_board_url: https://jci.wd5.myworkdayjobs.com/JCI
+  careers_page: https://jobs.johnsoncontrols.com/
+  enrichment: '{''status'': ''verified'', ''source'': ''workday_cxs_probe'', ''last_verified'':
+    ''2026-12-05''}'
+- name: CyrusOne
+  ats: workday
+  board_url: https://cyrusone.wd1.myworkdayjobs.com/CyrusOneCareerPortal
+  board_token: cyrusone
+  job_board_url: https://cyrusone.wd1.myworkdayjobs.com/CyrusOneCareerPortal
+  careers_page: https://www.cyrusone.com/company/careers
+  enrichment: '{''status'': ''verified'', ''source'': ''workday_cxs_probe'', ''last_verified'':
+    ''2026-12-05''}'
+- name: Aligned Data Centers
+  ats: workday
+  board_url: https://aligneddc.wd12.myworkdayjobs.com/aligneddc
+  board_token: aligneddc
+  job_board_url: https://aligneddc.wd12.myworkdayjobs.com/aligneddc
+  careers_page: https://www.aligneddc.com/careers
+  enrichment: '{''status'': ''verified'', ''source'': ''workday_cxs_probe'', ''last_verified'':
+    ''2026-12-05''}'
+- name: Honeywell
+  ats: oracle
+  board_url: https://ibqbjb.fa.ocs.oraclecloud.com/hcmUI/CandidateExperience/en/sites/Honeywell
+  board_token: ibqbjb
+  job_board_url: https://ibqbjb.fa.ocs.oraclecloud.com/hcmUI/CandidateExperience/en/sites/Honeywell/jobs
+  careers_page: https://careers.honeywell.com/
+  enrichment: '{''status'': ''verified'', ''source'': ''workday_cxs_probe'', ''last_verified'':
+    ''2026-12-05''}'
+- name: Digital Realty
+  ats: oracle
+  board_url: https://hdep.fa.us2.oraclecloud.com/hcmUI/CandidateExperience/en/sites/CX
+  board_token: hdep
+  job_board_url: https://hdep.fa.us2.oraclecloud.com/hcmUI/CandidateExperience/en/sites/CX/jobs
+  careers_page: https://careers.digitalrealty.com/
+  enrichment: '{''status'': ''verified'', ''source'': ''workday_cxs_probe'', ''last_verified'':
+    ''2026-12-05''}'
+- name: Emerson
+  ats: oracle
+  board_url: https://hdjq.fa.us2.oraclecloud.com/hcmUI/CandidateExperience/en/sites/CX_1
+  board_token: hdjq
+  job_board_url: https://hdjq.fa.us2.oraclecloud.com/hcmUI/CandidateExperience/en/sites/CX_1/jobs
+  careers_page: https://www.emerson.com/en-us/careers
+  enrichment: '{''status'': ''verified'', ''source'': ''workday_cxs_probe'', ''last_verified'':
+    ''2026-12-05''}'
+- name: Bosch
+  ats: smartrecruiters
+  board_url: https://api.smartrecruiters.com/v1/companies/BoschGroup/postings
+  board_token: boschgroup
+  job_board_url: https://careers.smartrecruiters.com/BoschGroup
+  careers_page: https://www.bosch.com/careers/
+  enrichment: '{''status'': ''verified'', ''source'': ''workday_cxs_probe'', ''last_verified'':
+    ''2026-12-05''}'
